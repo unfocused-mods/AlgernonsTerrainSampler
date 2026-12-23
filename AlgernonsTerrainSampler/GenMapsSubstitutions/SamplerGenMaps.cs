@@ -64,8 +64,9 @@ public sealed class SamplerGenMaps : ModSystem
     {
         public static readonly GeneratorSet None = new(null, new MapLayerBase?[Layers.Length], new MapLayerBase?[Layers.Length], new bool[Layers.Length]);
 
-        public GeneratorSet(GenMaps? gameMaps, MapLayerBase?[] own, MapLayerBase?[] chosen, bool[] followsGame)
+        public GeneratorSet(GenMaps? gameMaps, MapLayerBase?[] own, MapLayerBase?[] chosen, bool[] followsGame, MapLayerBase? uplift = null)
         {
+            this.Uplift = uplift;
             this.GameMaps = gameMaps;
             this.Own = own;
             this.Chosen = chosen;
@@ -79,6 +80,9 @@ public sealed class SamplerGenMaps : ModSystem
         public MapLayerBase?[] Chosen { get; }
 
         public bool[] FollowsGame { get; }
+
+        /// <summary>Terra Prety's uplift, which its regions have for an upheaval map; null without it.</summary>
+        public MapLayerBase? Uplift { get; }
     }
 
     private ICoreServerAPI? api;
@@ -91,7 +95,20 @@ public sealed class SamplerGenMaps : ModSystem
 
     public MapLayerBase? ClimateGen => this.current.Chosen[(int)Layer.Climate];
 
-    public MapLayerBase? UpheavalGen => this.current.Chosen[(int)Layer.Upheaval];
+    /// <summary>
+    /// The generator of the upheaval maps regions really have: with Terra Prety the uplift of its landform layer, which it
+    /// puts in their place, whatever the game's own upheaval generator is.
+    /// </summary>
+    public MapLayerBase? UpheavalGen => this.current.Uplift ?? this.current.Chosen[(int)Layer.Upheaval];
+
+    /// <summary>The upheaval map's padding, as the region has it.</summary>
+    public int UpheavalPadding => this.current.Uplift != null ? TerraGenConfig.landformMapPadding : 3;
+
+    /// <summary>The upheaval map's blocks per value, as the region has it.</summary>
+    public int UpheavalScale => this.current.Uplift != null ? TerraGenConfig.landformMapScale : TerraGenConfig.climateMapScale;
+
+    /// <summary>The lock for <see cref="UpheavalGen"/> when it shares the landform generator's state; otherwise none.</summary>
+    public object? UpheavalLock => this.current.Uplift != null ? this.LandformsLock : null;
 
     public MapLayerBase? OceanGen => this.current.Chosen[(int)Layer.Ocean];
 
@@ -316,7 +333,10 @@ public sealed class SamplerGenMaps : ModSystem
                 Follow(layer, theirs, "generates other maps than vanilla's");
         }
 
-        return new GeneratorSet(gameMaps, own, chosen, followsGame);
+        MapLayerBase? uplift = TerraPretyCompatibility.TryCreate(api)?.UpliftLayer(chosen[(int)Layer.Landforms]);
+        if (uplift != null && log)
+            api.Logger.Notification("AlgernonsTerrainSampler: Terra Prety is installed; heights are worked out as it changes them.");
+        return new GeneratorSet(gameMaps, own, chosen, followsGame, uplift);
     }
 
     // A test map region from a generator, sized and padded as GenMaps.OnMapRegionGen makes it. The forest and shrub layers

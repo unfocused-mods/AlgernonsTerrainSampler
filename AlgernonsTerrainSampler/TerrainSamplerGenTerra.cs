@@ -36,6 +36,13 @@ public class TerrainSamplerGenTerra : ModStdWorldGen
 
     public int RegionMapSize { get; private set; }
     public int MapSizeY => this.api.WorldManager.MapSizeY;
+
+    /// <summary>The world height the terrain's scale is worked out for: the world's own, or less with Terra Prety.</summary>
+    public int TerrainScaleHeight => this.MapSizeY - (this.TerraPrety?.LoweredBy ?? 0);
+
+    /// <summary>What Terra Prety changes in this world, or null without it.</summary>
+    public TerraPretyCompatibility TerraPrety { get; private set; }
+
     public int RegionSize => this.api.WorldManager.RegionSize;
     public int RegionChunkSize { get; private set; }
     public float NoiseScale { get; private set; }
@@ -91,8 +98,9 @@ public class TerrainSamplerGenTerra : ModStdWorldGen
         this.RegionMapSize = (int)Math.Ceiling((double)this.api.WorldManager.MapSizeX / this.api.WorldManager.RegionSize);
         this.RegionChunkSize = this.RegionSize / CHUNK_SIZE;
 
-        this.NoiseScale = Math.Max(1, this.api.WorldManager.MapSizeY / 256f);
-        this.NumberOfOctaves = TerraGenConfig.GetTerrainOctaveCount(this.api.WorldManager.MapSizeY);
+        this.TerraPrety = TerraPretyCompatibility.TryCreate(this.api);
+        this.NoiseScale = Math.Max(1, this.TerrainScaleHeight / 256f);
+        this.NumberOfOctaves = TerraGenConfig.GetTerrainOctaveCount(this.TerrainScaleHeight);
 
         int seed = WorldgenSeed.Of(this.api.WorldManager);
 
@@ -147,19 +155,21 @@ public class TerrainSamplerGenTerra : ModStdWorldGen
             geoDistortionThreshold,
             geoDistortionMultiplier * maxDistortionAmount);
 
-        float upheavalDistortion = CalcUpheavalDistortion(
-            upheavalMapCorners,
-            blockColumnInChunkCoordinate,
-            worldCoordinate,
-            geoDistortion,
-            this.GeoUpheavalNoise,
-            CHUNK_SIZE);
+        float upheavalDistortion = this.TerraPrety != null
+            ? CalcUpliftDistortion(upheavalMapCorners, blockColumnInChunkCoordinate, CHUNK_SIZE)
+            : CalcUpheavalDistortion(
+                upheavalMapCorners,
+                blockColumnInChunkCoordinate,
+                worldCoordinate,
+                geoDistortion,
+                this.GeoUpheavalNoise,
+                CHUNK_SIZE);
 
         float oceanDistortion = CalcOceanDistortion(
             oceanMapCorners,
             blockColumnInChunkCoordinate,
             CHUNK_SIZE,
-            this.MapSizeY);
+            this.TerrainScaleHeight);
 
         float heightDistortion = oceanDistortion + upheavalDistortion;
 
@@ -231,7 +241,7 @@ public class TerrainSamplerGenTerra : ModStdWorldGen
 
         float rainfall = CalculateRainfallFromClimate(
             blockColumnInChunkCoordinate, context, CHUNK_SIZE, baseHeight, worldCoordinate, this.Distort2dOnAxisX, this.Distort2dOnAxisZ);
-        if (rainfall >= 0f)
+        if (rainfall >= 0f && this.TerraPrety == null)
             baseHeight = ApplySeaLevelRiseAdjustment(baseHeight, rainfall, TerraGenConfig.seaLevel);
 
         return baseHeight;
@@ -271,7 +281,7 @@ public class TerrainSamplerGenTerra : ModStdWorldGen
         float rainfall = CalculateRainfallFromClimate(
             blockColumnInChunkCoordinate, context, CHUNK_SIZE, height, worldCoordinate, this.Distort2dOnAxisX, this.Distort2dOnAxisZ);
 
-        if (!heightOverride.HasValue && rainfall >= 0f)
+        if (!heightOverride.HasValue && rainfall >= 0f && this.TerraPrety == null)
             height = ApplySeaLevelRiseAdjustment(height, rainfall, TerraGenConfig.seaLevel);
 
         int climateColor = SampleClimateColor(
@@ -325,7 +335,7 @@ public class TerrainSamplerGenTerra : ModStdWorldGen
 
         return new RegionMaps(
             climate,
-            ThreadSafeRegionCache.GetRegionMap(regionCoordinate, this.RegionSize, 3, TerraGenConfig.climateMapScale, maps.UpheavalGen, "upheaval"),
+            ThreadSafeRegionCache.GetRegionMap(regionCoordinate, this.RegionSize, maps.UpheavalPadding, maps.UpheavalScale, maps.UpheavalGen, "upheaval", maps.UpheavalLock),
             ThreadSafeRegionCache.GetRegionMap(regionCoordinate, this.RegionSize, 5, TerraGenConfig.oceanMapScale, maps.OceanGen, "ocean"),
             ThreadSafeRegionCache.GetRegionMap(
                 regionCoordinate, this.RegionSize, TerraGenConfig.landformMapPadding, TerraGenConfig.landformMapScale, maps.LandformsGen, "landform", maps.LandformsLock),

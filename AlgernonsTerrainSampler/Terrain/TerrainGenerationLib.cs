@@ -56,9 +56,9 @@ public static class TerrainGenerationLib
         RegionMapCorners oceanMapCorners,
         BlockInChunkMapCoordinate blockColumnInChunkCoordinate,
         int chunkSize,
-        int mapSizeY)
+        int terrainScaleHeight)
     {
-        float oceanicityFactor = (float)(mapSizeY / 256) * 0.33333f;
+        float oceanicityFactor = (float)(terrainScaleHeight / 256) * 0.33333f;
         float chunkBlockDelta = 1.0f / chunkSize;
         return oceanicityFactor * oceanMapCorners.BiLerp(
             blockColumnInChunkCoordinate.X * chunkBlockDelta,
@@ -83,6 +83,15 @@ public static class TerrainGenerationLib
         float upheavalMultiplier = Math.Min(0, 0.5f - upheavalNoiseValue);
 
         return upheavalStrength * upheavalMultiplier;
+    }
+
+    /// <summary>Terra Prety's uplift, in blocks and never above zero, which it adds as it is (see <see cref="TerraPretyCompatibility"/>).</summary>
+    public static float CalcUpliftDistortion(RegionMapCorners upliftMapCorners, BlockInChunkMapCoordinate blockColumnInChunkCoordinate, int chunkSize)
+    {
+        float chunkBlockDelta = 1.0f / chunkSize;
+        return upliftMapCorners.BiLerp(
+            blockColumnInChunkCoordinate.X * chunkBlockDelta,
+            blockColumnInChunkCoordinate.Z * chunkBlockDelta);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -220,6 +229,11 @@ public static class TerrainGenerationLib
             double geoUpheavalTaper = CalcGeoUpheavalTaper(posY, heightDistortion, taperThreshold, geoUpheavalAmplitude, mapSizeY);
             threshold += geoUpheavalTaper;
 
+            // GenTerra ends the column at the first height that can only be air, whatever its landform says further up. With
+            // Terra Prety that is not a detail: the top 64 blocks of its thresholds are zero, which is solid.
+            if (!(threshold < columnNoise.BoundMax))
+                break;
+
             double noiseSign = FindNoiseSignAtHeight(columnNoise, posY, threshold);
 
             if (noiseSign > 0)
@@ -340,7 +354,7 @@ public static class TerrainGenerationLib
             TerraGenConfig.landformMapPadding, TerraGenConfig.landformMapScale,
             maps.LandformsGen, "landform", maps.LandformsLock);
 
-        RegionMapCorners upheavalMapCorners = LoadCorners(maps.UpheavalGen, 3, TerraGenConfig.climateMapScale, "upheaval");
+        RegionMapCorners upheavalMapCorners = LoadCorners(maps.UpheavalGen, maps.UpheavalPadding, maps.UpheavalScale, "upheaval", maps.UpheavalLock);
         RegionMapCorners oceanMapCorners = LoadCorners(maps.OceanGen, 5, TerraGenConfig.oceanMapScale, "ocean");
         RegionMapCorners climateMapCorners;
         if (includeClimate)
