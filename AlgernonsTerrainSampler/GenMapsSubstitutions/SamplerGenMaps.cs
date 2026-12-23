@@ -130,10 +130,15 @@ public sealed class SamplerGenMaps : ModSystem
 
     internal IntDataMap2D UpheavalMap(RegionMapCoordinate region, int regionSize) => Mapping.ThreadSafeRegionCache.GetRegionMap(
         region, regionSize, this.UpheavalPadding, this.UpheavalScale, this.UpheavalGen, "upheaval", this.UpheavalLock,
-        map => this.forced?.Upheaval(map, region.X, region.Z, regionSize));
+        map =>
+        {
+            this.forced?.Upheaval(map, region.X, region.Z, regionSize);
+            this.Realistic?.Upheaval(map, region.X, region.Z);
+        });
 
     internal IntDataMap2D OceanMap(RegionMapCoordinate region, int regionSize) => Mapping.ThreadSafeRegionCache.GetRegionMap(
-        region, regionSize, 5, TerraGenConfig.oceanMapScale, this.OceanGen, "ocean");
+        region, regionSize, 5, TerraGenConfig.oceanMapScale, this.OceanGen, "ocean", null,
+        map => this.Realistic?.Ocean(map, region.X, region.Z));
 
     internal IntDataMap2D ClimateMap(RegionMapCoordinate region, int regionSize) => Mapping.ThreadSafeRegionCache.GetRegionMap(
         region, regionSize, 2, TerraGenConfig.climateMapScale, this.ClimateGen, "climate", this.ClimateLock,
@@ -141,10 +146,14 @@ public sealed class SamplerGenMaps : ModSystem
         {
             this.forced?.Climate(map, region.X, region.Z, regionSize);
             this.Alpine?.Climate(map, region.X, region.Z);
+            this.Realistic?.Climate(map, region.X, region.Z);
         });
 
     /// <summary>The Alpine Story mod's land, whose climate is over the game's; null without it.</summary>
     internal AlpineTerrain? Alpine { get; set; }
+
+    /// <summary>I Want Realistic Worlds, which paints its maps over the game's; null without it.</summary>
+    internal RealisticWorldsTerrain? Realistic { get; private set; }
 
     internal IntDataMap2D UnforcedClimateMap(RegionMapCoordinate region, int regionSize) => Mapping.ThreadSafeRegionCache.GetRegionMap(
         region, regionSize, 2, TerraGenConfig.climateMapScale, this.ClimateGen, "climate before forcing", this.ClimateLock);
@@ -208,6 +217,7 @@ public sealed class SamplerGenMaps : ModSystem
             MapLayerBase?[] own = this.MakeCopies(api, gameMaps);
             set = this.Choose(api, gameMaps, own, log: false);
             this.forced = ForcedPlaces.TryCreate(gameMaps, api.Logger);
+            this.Realistic = RealisticWorldsTerrain.TryCreate(api);
         }
         catch (Exception ex)
         {
@@ -222,7 +232,7 @@ public sealed class SamplerGenMaps : ModSystem
         string reason;
         try
         {
-            rocks = RockStrataSampler.TryCreate(api, out reason);
+            rocks = RockStrataSampler.TryCreate(api, this.Realistic, out reason);
         }
         catch (Exception ex)
         {

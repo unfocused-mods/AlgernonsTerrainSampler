@@ -262,6 +262,8 @@ public class TerrainSamplerGenTerra : ModStdWorldGen
             return this.Alpine.Height(worldCoordinate.X, worldCoordinate.Z);
         if (this.Earth != null)
             return this.Earth.Height(worldCoordinate.X, worldCoordinate.Z);
+        if (this.Maps.Realistic != null)
+            return this.RealisticHeight(worldCoordinate);
 
         SmallChunkMapCoordinate currentChunkCoordinate = worldCoordinate.ToChunk();
         TerrainGenerationContext context = CreateTerrainGenerationContext(this, currentChunkCoordinate, includeClimate: true);
@@ -288,7 +290,15 @@ public class TerrainSamplerGenTerra : ModStdWorldGen
     }
 
     public TerrainColumnSample SampleColumn(WorldMapCoordinate worldCoordinate)
-        => this.SampleColumn(worldCoordinate, this.Alpine?.Height(worldCoordinate.X, worldCoordinate.Z) ?? this.Earth?.Height(worldCoordinate.X, worldCoordinate.Z));
+        => this.SampleColumn(worldCoordinate, this.Alpine?.Height(worldCoordinate.X, worldCoordinate.Z) ?? this.Earth?.Height(worldCoordinate.X, worldCoordinate.Z)
+            ?? (this.Maps?.Realistic == null ? null : this.RealisticHeight(worldCoordinate)));
+
+    private int RealisticHeight(WorldMapCoordinate at)
+    {
+        RegionMapCoordinate region = new(at.X / this.RegionSize, at.Z / this.RegionSize);
+        int height = this.Maps.Realistic.Height(this.Maps.UpheavalMap(region, this.RegionSize), this.Maps.OceanMap(region, this.RegionSize), at.X, at.Z);
+        return this.RaiseSeaFloor(at, height);
+    }
 
     public TerrainColumnSample SampleColumn(WorldMapCoordinate worldCoordinate, int? heightOverride)
         => this.SampleColumn(worldCoordinate, heightOverride, raiseSeaFloor: !heightOverride.HasValue && this.TerraPrety == null);

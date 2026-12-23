@@ -62,6 +62,8 @@ internal static class TerrainTileWorldIdentity
             writer.Write(mod.GenTerra?.Alpine?.Fingerprint ?? "");
             if (mod.GenTerra?.Earth is { } earth)
                 writer.Write(earth.Fingerprint);
+            if (mod.GenTerra?.Maps?.Realistic is { } realistic)
+                writer.Write(realistic.Fingerprint);
             WriteTerraGenConfig(writer);
             writer.Write(mod.WatershedsLoaded);
             writer.Write(mod.WatershedsDetailedSampling);

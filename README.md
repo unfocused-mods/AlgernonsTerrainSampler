@@ -24,11 +24,12 @@ change how the land is made, and are followed by asking their own code or by doi
 | Watersheds | Its heights with erosion, and the rivers of Rivers when both are there. Not its own streams, which depend on what is already generated |
 | Alpine Story | Heights, rock, climate and woods |
 | Earth | Heights, with rivers, in worlds made as one of its own. The top rock is wrong in places. Finer heights the mod downloads are used once they are there |
+| I Want Realistic Worlds | Heights, climate and top rock, from its own maps |
 | Rock Strata Variety, Wilderlands Geology, and any mod that patches `GenRockStrataNew.genBlockColumn` | The top rock |
 | Wilderlands Old World | All but a few sea floors, by up to 4 blocks |
 | Terra Loom, VS Terrain Diffusion | They put their own heights in the sampler's answers |
 
-A mod that builds the land in some other way and is not known here (I Want Realistic Worlds is one) is named in the log, and
+A mod that builds the land in some other way and is not known here is named in the log, and
 the tile service is off in its worlds: no terrain is better than terrain that is not there.
 
 ## For server operators

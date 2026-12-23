@@ -56,8 +56,11 @@ public sealed class RockStrataSampler
     [ThreadStatic]
     private static float[]? weightScratch;
 
-    private RockStrataSampler(ICoreServerAPI api, RockStrataConfig strata, int defaultRockId)
+    private readonly RealisticWorldsTerrain? realistic;
+
+    private RockStrataSampler(ICoreServerAPI api, RealisticWorldsTerrain? realistic, RockStrataConfig strata, int defaultRockId)
     {
+        this.realistic = realistic;
         this.api = api;
         this.strata = strata;
         this.patched = PatchedRock.TryCreate(api);
@@ -104,7 +107,7 @@ public sealed class RockStrataSampler
     }
 
     /// <summary>The rock strata of a world vanilla's <c>GenRockStrataNew</c> generates, or null and why not.</summary>
-    public static RockStrataSampler? TryCreate(ICoreServerAPI api, out string reason)
+    internal static RockStrataSampler? TryCreate(ICoreServerAPI api, RealisticWorldsTerrain? realistic, out string reason)
     {
         GenRockStrataNew? generator = api.ModLoader.GetModSystem<GenRockStrataNew>();
         if (generator == null)
@@ -142,7 +145,7 @@ public sealed class RockStrataSampler
         }
 
         reason = "";
-        return new RockStrataSampler(api, strata, defaultRockId);
+        return new RockStrataSampler(api, realistic, strata, defaultRockId);
     }
 
     /// <summary>
@@ -293,6 +296,7 @@ public sealed class RockStrataSampler
                 provinceSize + (2 * provincePadding));
         }
 
+        this.realistic?.Provinces(provinceData, provinceSize + (2 * provincePadding), provincePadding, regionX, regionZ);
         LerpedWeightedIndex2DMap provinces = new(
             provinceData, provinceSize + (2 * provincePadding), TerraGenConfig.geoProvSmoothingRadius, provincePadding, provincePadding);
 
