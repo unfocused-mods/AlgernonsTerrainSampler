@@ -330,17 +330,15 @@ public class TerrainSamplerGenTerra : ModStdWorldGen
     /// </summary>
     internal RegionMaps MapsOfRegion(RegionMapCoordinate regionCoordinate, GenMapsSubstitutions.SamplerGenMaps maps)
     {
-        IntDataMap2D climate = ThreadSafeRegionCache.GetRegionMap(
-            regionCoordinate, this.RegionSize, 2, TerraGenConfig.climateMapScale, maps.ClimateGen, "climate", maps.ClimateLock);
-
+        // Forest and shrubs grow by the climate before it is forced anywhere: vanilla makes their maps first.
+        IntDataMap2D unforcedClimate = maps.UnforcedClimateMap(regionCoordinate, this.RegionSize);
         return new RegionMaps(
-            climate,
-            ThreadSafeRegionCache.GetRegionMap(regionCoordinate, this.RegionSize, maps.UpheavalPadding, maps.UpheavalScale, maps.UpheavalGen, "upheaval", maps.UpheavalLock),
-            ThreadSafeRegionCache.GetRegionMap(regionCoordinate, this.RegionSize, 5, TerraGenConfig.oceanMapScale, maps.OceanGen, "ocean"),
-            ThreadSafeRegionCache.GetRegionMap(
-                regionCoordinate, this.RegionSize, TerraGenConfig.landformMapPadding, TerraGenConfig.landformMapScale, maps.LandformsGen, "landform", maps.LandformsLock),
-            this.GetOrCreateClimateDerivedMap(this.forestMapByRegion, regionCoordinate, climate, maps.ForestGen, TerraGenConfig.forestMapScale),
-            this.GetOrCreateClimateDerivedMap(this.shrubMapByRegion, regionCoordinate, climate, maps.ShrubGen, TerraGenConfig.shrubMapScale));
+            maps.ClimateMap(regionCoordinate, this.RegionSize),
+            maps.UpheavalMap(regionCoordinate, this.RegionSize),
+            maps.OceanMap(regionCoordinate, this.RegionSize),
+            maps.LandformMap(regionCoordinate, this.RegionSize),
+            this.GetOrCreateClimateDerivedMap(this.forestMapByRegion, regionCoordinate, unforcedClimate, maps.ForestGen, TerraGenConfig.forestMapScale),
+            this.GetOrCreateClimateDerivedMap(this.shrubMapByRegion, regionCoordinate, unforcedClimate, maps.ShrubGen, TerraGenConfig.shrubMapScale));
     }
 
     private IntDataMap2D GetOrCreateClimateDerivedMap(

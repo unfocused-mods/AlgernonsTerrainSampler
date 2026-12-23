@@ -2,6 +2,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
 using Vintagestory.API.Common;
 using Vintagestory.API.Config;
 using Vintagestory.API.Datastructures;
@@ -57,6 +58,8 @@ public sealed class SamplerGenMaps : ModSystem
         Landforms,
     }
 
+    private const string WatershedsGenMapsType = "Watersheds.WorldGen.GenMapsReplacement.WatershedsGenMaps";
+
     private static readonly Layer[] Layers = Enum.GetValues<Layer>();
 
     /// <summary>One world's generators, made whole and then put in place: nothing reads a set half made.</summary>
@@ -90,6 +93,8 @@ public sealed class SamplerGenMaps : ModSystem
 
     // The climate and landform layers share one climate noise, the sampler's copies theirs and the game's theirs, so each
     // pair shares a lock.
+    private ForcedPlaces? forced;
+
     private readonly object ownClimateNoiseLock = new();
     private readonly object gameClimateNoiseLock = new();
 
@@ -117,6 +122,25 @@ public sealed class SamplerGenMaps : ModSystem
     public MapLayerBase? ShrubGen => this.current.Chosen[(int)Layer.Shrub];
 
     public MapLayerBase? LandformsGen => this.current.Chosen[(int)Layer.Landforms];
+
+    /// <summary>A region's landform map as the world has it, places forced to a landform included.</summary>
+    internal IntDataMap2D LandformMap(RegionMapCoordinate region, int regionSize) => Mapping.ThreadSafeRegionCache.GetRegionMap(
+        region, regionSize, TerraGenConfig.landformMapPadding, TerraGenConfig.landformMapScale, this.LandformsGen, "landform", this.LandformsLock,
+        map => this.forced?.Landform(map, region.X, region.Z, regionSize));
+
+    internal IntDataMap2D UpheavalMap(RegionMapCoordinate region, int regionSize) => Mapping.ThreadSafeRegionCache.GetRegionMap(
+        region, regionSize, this.UpheavalPadding, this.UpheavalScale, this.UpheavalGen, "upheaval", this.UpheavalLock,
+        map => this.forced?.Upheaval(map, region.X, region.Z, regionSize));
+
+    internal IntDataMap2D OceanMap(RegionMapCoordinate region, int regionSize) => Mapping.ThreadSafeRegionCache.GetRegionMap(
+        region, regionSize, 5, TerraGenConfig.oceanMapScale, this.OceanGen, "ocean");
+
+    internal IntDataMap2D ClimateMap(RegionMapCoordinate region, int regionSize) => Mapping.ThreadSafeRegionCache.GetRegionMap(
+        region, regionSize, 2, TerraGenConfig.climateMapScale, this.ClimateGen, "climate", this.ClimateLock,
+        map => this.forced?.Climate(map, region.X, region.Z, regionSize));
+
+    internal IntDataMap2D UnforcedClimateMap(RegionMapCoordinate region, int regionSize) => Mapping.ThreadSafeRegionCache.GetRegionMap(
+        region, regionSize, 2, TerraGenConfig.climateMapScale, this.ClimateGen, "climate before forcing", this.ClimateLock);
 
     /// <summary>The lock for <see cref="ClimateGen"/>, which shares its climate noise with <see cref="LandformsGen"/>.</summary>
     public object ClimateLock => this.current.FollowsGame[(int)Layer.Climate] ? this.gameClimateNoiseLock : this.ownClimateNoiseLock;
@@ -152,7 +176,7 @@ public sealed class SamplerGenMaps : ModSystem
     public string Fingerprint()
     {
         GeneratorSet set = this.current;
-        return string.Join(";", Layers.Select(layer => $"{Name(layer)}:{(set.FollowsGame[(int)layer] ? "game" : "own")}:{set.Chosen[(int)layer]?.GetType().FullName ?? "none"}"));
+        return string.Join(";", Layers.Select(layer => $"{Name(layer)}:{(set.FollowsGame[(int)layer] ? "game" : "own")}:{set.Chosen[(int)layer]?.GetType().FullName ?? "none"}")) + "|" + this.forced?.Fingerprint();
     }
 
     public override bool ShouldLoad(EnumAppSide side) => side == EnumAppSide.Server;
@@ -176,6 +200,7 @@ public sealed class SamplerGenMaps : ModSystem
                 ?? throw new InvalidOperationException("vanilla's GenMaps is not loaded");
             MapLayerBase?[] own = this.MakeCopies(api, gameMaps);
             set = this.Choose(api, gameMaps, own, log: false);
+            this.forced = ForcedPlaces.TryCreate(gameMaps, api.Logger);
         }
         catch (Exception ex)
         {
@@ -295,7 +320,7 @@ public sealed class SamplerGenMaps : ModSystem
         foreach (Layer layer in Layers)
         {
             MapLayerBase? copy = own[(int)layer];
-            MapLayerBase? theirs = GameLayer(gameMaps, layer);
+            MapLayerBase? theirs = GameLayer(gameMaps, layer) ?? this.WatershedsLayer(api, layer);
             chosen[(int)layer] = copy;
             if (theirs == null)
                 continue;
@@ -380,6 +405,30 @@ public sealed class SamplerGenMaps : ModSystem
         _ => maps.landformsGen,
     };
 
+    // Watersheds stops vanilla's GenMaps from starting and runs a class of its own in its place, with generators under the
+    // same names, so vanilla's are never made.
+    private MapLayerBase? WatershedsLayer(ICoreServerAPI api, Layer layer)
+    {
+        ModSystem? maps = api.ModLoader.GetModSystem(WatershedsGenMapsType);
+        string field = layer switch
+        {
+            Layer.Climate => "climateGen",
+            Layer.Upheaval => "upheavelGen",
+            Layer.Ocean => "oceanGen",
+            Layer.Forest => "forestGen",
+            Layer.Shrub => "bushGen",
+            _ => "landformsGen",
+        };
+        return maps?.GetType().GetField(field, BindingFlags.Public | BindingFlags.Instance)?.GetValue(maps) as MapLayerBase;
+    }
+
+    /// <summary>The generators this world lacks, for the log; empty when there are all of them.</summary>
+    public string Missing()
+    {
+        GeneratorSet set = this.current;
+        return string.Join(", ", Layers.Where(layer => set.Chosen[(int)layer] == null).Select(Name));
+    }
+
     private static string Name(Layer layer) => layer == Layer.Landforms ? "landform" : layer.ToString().ToLowerInvariant();
 
     private static NoiseClimate MakeClimateNoise(ICoreServerAPI api, long seed, ITreeAttribute config)
@@ -416,6 +465,7 @@ public sealed class SamplerGenMaps : ModSystem
     public override void Dispose()
     {
         this.current = GeneratorSet.None;
+        this.forced = null;
         this.Rocks = null;
         this.api = null;
         base.Dispose();

@@ -96,7 +96,10 @@ public sealed partial class TerrainTileSystem
 
         if (!mod.GenTerra.IsReady)
         {
-            this.SetUnavailable("This world's terrain is not one the sampler knows: only worlds of the standard type can be sampled.");
+            string worldType = api.WorldManager.SaveGame.WorldType;
+            this.SetUnavailable(worldType != "standard"
+                ? $"This world's terrain is not one the sampler knows: it is of the type '{worldType}', and only worlds of the standard type can be sampled."
+                : $"This world's terrain is not one the sampler knows: a mod has replaced the game's world generation, and the sampler found no {mod.GenTerra.Maps?.Missing()} map generator.");
             api.Logger.Notification("{0}", LogPrefix + "terrain tile service off: " + this.UnavailableReason);
             return;
         }

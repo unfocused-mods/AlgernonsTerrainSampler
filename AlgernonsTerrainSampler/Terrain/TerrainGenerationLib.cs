@@ -343,22 +343,14 @@ public static class TerrainGenerationLib
         ChunkInRegionMapCoordinate chunkInRegionCoordinate = currentChunkCoordinate.ToChunkInRegion(regionChunkSize);
         RegionMapCoordinate regionCoordinate = currentChunkCoordinate.ToRegion(regionChunkSize);
 
-        RegionMapCorners LoadCorners(MapLayerBase gen, int padding, int scale, string name, object generatorLock = null)
-        {
-            IntDataMap2D regionMap = ThreadSafeRegionCache.GetRegionMap(regionCoordinate, regionSize, padding, scale, gen, name, generatorLock);
-            return new RegionMapCorners(regionMap, regionChunkSize, chunkInRegionCoordinate);
-        }
+        RegionMapCorners CornersOf(IntDataMap2D regionMap) => new(regionMap, regionChunkSize, chunkInRegionCoordinate);
 
-        IntDataMap2D regionLandformsMap = ThreadSafeRegionCache.GetRegionMap(
-            regionCoordinate, regionSize,
-            TerraGenConfig.landformMapPadding, TerraGenConfig.landformMapScale,
-            maps.LandformsGen, "landform", maps.LandformsLock);
-
-        RegionMapCorners upheavalMapCorners = LoadCorners(maps.UpheavalGen, maps.UpheavalPadding, maps.UpheavalScale, "upheaval", maps.UpheavalLock);
-        RegionMapCorners oceanMapCorners = LoadCorners(maps.OceanGen, 5, TerraGenConfig.oceanMapScale, "ocean");
+        IntDataMap2D regionLandformsMap = maps.LandformMap(regionCoordinate, regionSize);
+        RegionMapCorners upheavalMapCorners = CornersOf(maps.UpheavalMap(regionCoordinate, regionSize));
+        RegionMapCorners oceanMapCorners = CornersOf(maps.OceanMap(regionCoordinate, regionSize));
         RegionMapCorners climateMapCorners;
         if (includeClimate)
-            climateMapCorners = LoadCorners(maps.ClimateGen, 2, TerraGenConfig.climateMapScale, "climate", maps.ClimateLock);
+            climateMapCorners = CornersOf(maps.ClimateMap(regionCoordinate, regionSize));
         else
             climateMapCorners = default;
 

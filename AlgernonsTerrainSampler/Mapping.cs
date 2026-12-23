@@ -73,7 +73,8 @@ public static class Mapping
             int mapScale,
             MapLayerBase mapGen,
             string mapType,
-            object generatorLock = null)
+            object generatorLock = null,
+            Action<IntDataMap2D> finish = null)
         {
             if (mapGen == null)
                 throw new ArgumentNullException(nameof(mapGen), $"Map generator for '{mapType}' is null.");
@@ -93,6 +94,7 @@ public static class Mapping
                         return masterMap;
 
                     masterMap = GenerateNewMap(regionCoordinate, regionSize, padding, mapScale, mapGen, generatorLock);
+                    finish?.Invoke(masterMap);
 
                     _ = MasterCache.Set(masterKey, masterMap, new MemoryCacheEntryOptions
                     {
@@ -106,7 +108,9 @@ public static class Mapping
             catch (ObjectDisposedException)
             {
                 // Cache was disposed during shutdown so regenerate it.
-                return GenerateNewMap(regionCoordinate, regionSize, padding, mapScale, mapGen, generatorLock);
+                IntDataMap2D map = GenerateNewMap(regionCoordinate, regionSize, padding, mapScale, mapGen, generatorLock);
+                finish?.Invoke(map);
+                return map;
             }
         }
 
