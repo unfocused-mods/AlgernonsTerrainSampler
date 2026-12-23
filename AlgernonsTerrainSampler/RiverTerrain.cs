@@ -471,7 +471,15 @@ public abstract class RiverTerrain
         private static Vintagestory.API.Common.IMapRegion Region(GenMapsSubstitutions.SamplerGenMaps sampler, int x, int z, int size)
         {
             Vintagestory.API.Datastructures.IntDataMap2D climate = sampler.UnforcedClimateMap(new RegionMapCoordinate(x, z), size);
-            return StandIn.Of<Vintagestory.API.Common.IMapRegion>((method, _) => method == "get_ClimateMap" ? climate : throw new NotSupportedException(method));
+            return StandIn.Of<Vintagestory.API.Common.IMapRegion>((method, _) => method switch
+            {
+                "get_ClimateMap" => climate,
+
+                // Its river mouths look for the sea here. When the game makes a river region few of the map regions under it
+                // exist, and without one the mod lengthens the mouth by a fixed amount: so there is none here either.
+                "get_OceanMap" => null,
+                _ => throw new NotSupportedException(method),
+            });
         }
 
         // The same stand-in over another part of the API.
