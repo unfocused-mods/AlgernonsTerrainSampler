@@ -37,6 +37,7 @@ public class TerrainSamplerMod : ModSystem
     private MethodInfo watershedsGetHeightMethod;
     private MethodInfo watershedsSampleColumnMethod;
     private object watershedsGenTerraInstance;
+    private System.Func<object, int> watershedsErodedHeight;
     private WatershedsSamplerCompatability watershedsSampler;
 
     public override bool ShouldLoad(EnumAppSide side) => side == EnumAppSide.Server;
@@ -152,7 +153,8 @@ public class TerrainSamplerMod : ModSystem
             {
                 Type watershedsCoordinateType = this.watershedsGetHeightMethod.GetParameters()[0].ParameterType;
                 object watershedsCoordinate = Activator.CreateInstance(watershedsCoordinateType, worldCoordinate.X, worldCoordinate.Z);
-                object result = WatershedsSeaFloor.Without(() => this.watershedsGetHeightMethod.Invoke(this.watershedsGenTerraInstance, [watershedsCoordinate]));
+                object result = WatershedsSeaFloor.Without(() => this.watershedsErodedHeight?.Invoke(watershedsCoordinate)
+                    ?? this.watershedsGetHeightMethod.Invoke(this.watershedsGenTerraInstance, [watershedsCoordinate]));
                 return this.RaiseSeaFloor(worldCoordinate, (int)result);
             }
             catch (Exception ex)
@@ -287,7 +289,8 @@ public class TerrainSamplerMod : ModSystem
             object watershedsCoordinate = Activator.CreateInstance(watershedsCoordinateType, worldCoordinate.X, worldCoordinate.Z);
             object sampleResult = WatershedsSeaFloor.Without(() => this.watershedsSampleColumnMethod.Invoke(this.watershedsGenTerraInstance, [watershedsCoordinate]));
             sample = this.watershedsSampler.ReadSample(sampleResult);
-            sample = sample with { Height = this.RaiseSeaFloor(worldCoordinate, sample.Height) };
+            int height = this.watershedsErodedHeight == null ? sample.Height : WatershedsSeaFloor.Without(() => this.watershedsErodedHeight(watershedsCoordinate));
+            sample = sample with { Height = this.RaiseSeaFloor(worldCoordinate, height) };
             return true;
         }
         catch (Exception ex) when (!rethrow)
@@ -312,7 +315,8 @@ public class TerrainSamplerMod : ModSystem
         {
             Type watershedsCoordinateType = this.watershedsGetHeightMethod.GetParameters()[0].ParameterType;
             object watershedsCoordinate = Activator.CreateInstance(watershedsCoordinateType, worldCoordinate.X, worldCoordinate.Z);
-            object result = WatershedsSeaFloor.Without(() => this.watershedsGetHeightMethod.Invoke(this.watershedsGenTerraInstance, [watershedsCoordinate]));
+            object result = WatershedsSeaFloor.Without(() => this.watershedsErodedHeight?.Invoke(watershedsCoordinate)
+                    ?? this.watershedsGetHeightMethod.Invoke(this.watershedsGenTerraInstance, [watershedsCoordinate]));
             return this.RaiseSeaFloor(worldCoordinate, (int)result);
         }
         catch (Exception ex) when (!rethrow)
@@ -360,6 +364,7 @@ public class TerrainSamplerMod : ModSystem
                     this.watershedsSampler = WatershedsSamplerCompatability.Setup(this.watershedsSampleColumnMethod.ReturnType);
 
                 this.WatershedsLoaded = true;
+                this.watershedsErodedHeight = WatershedsSeaFloor.ErodedHeight(this.watershedsGenTerraInstance);
                 try
                 {
                     WatershedsSeaFloor.Install(type.Assembly);
@@ -394,6 +399,7 @@ public class TerrainSamplerMod : ModSystem
         this.watershedsGetHeightMethod = null;
         this.watershedsSampleColumnMethod = null;
         this.watershedsGenTerraInstance = null;
+        this.watershedsErodedHeight = null;
         this.watershedsSampler = null;
         this.WatershedsLoaded = false;
         WatershedsSeaFloor.Remove();

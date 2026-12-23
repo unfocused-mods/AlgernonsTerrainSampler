@@ -60,6 +60,26 @@ internal static class WatershedsSeaFloor
         }
     }
 
+    /// <summary>
+    /// Watersheds' height for a column with the erosion of its slopes but none of its streams: those depend on what has been
+    /// generated around them already. Null when this version of Watersheds has no such method.
+    /// </summary>
+    public static Func<object, int> ErodedHeight(object genTerra)
+    {
+        MethodInfo method = genTerra.GetType().GetMethod("CalculateColumnHeightWithStreamEffects", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+        ParameterInfo[] parameters = method?.GetParameters();
+        if (parameters == null || method.ReturnType != typeof(int) || parameters.Length < 2 || parameters.Skip(1).Any(p => p.ParameterType != typeof(float)))
+            return null;
+
+        return coordinate =>
+        {
+            object[] arguments = new object[parameters.Length];
+            Array.Fill(arguments, 0f);
+            arguments[0] = coordinate;
+            return (int)method.Invoke(genTerra, arguments);
+        };
+    }
+
     private static bool LeaveOut(int baseHeight, ref int __result)
     {
         if (!left)

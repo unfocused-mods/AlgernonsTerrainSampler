@@ -104,6 +104,13 @@ public sealed partial class TerrainTileSystem
             return;
         }
 
+        if (TerrainMakers.Unknown(api, mod) is { } maker)
+        {
+            this.SetUnavailable($"This world's terrain is not one the sampler knows: {maker} builds the land in place of the game.");
+            api.Logger.Notification("{0}", LogPrefix + "terrain tile service off: " + this.UnavailableReason);
+            return;
+        }
+
         TerrainColumnSample Sample(int x, int z) => mod.SampleColumnOrThrow(new WorldMapCoordinate(x, z));
 
         string identity;
