@@ -25,7 +25,7 @@ internal static class TerrainMakers
     /// <summary>The name of a mod whose land the sampler cannot sample, or null when it knows whose land it is.</summary>
     public static string? Unknown(ICoreServerAPI api, TerrainSamplerMod mod)
     {
-        if (mod.WatershedsLoaded || mod.GenTerra?.Rivers != null || mod.GenTerra?.Alpine != null || AnsweredByAnother())
+        if (mod.WatershedsLoaded || mod.GenTerra?.Rivers != null || mod.GenTerra?.Alpine != null || mod.GenTerra?.Earth != null || AnsweredByAnother())
             return null;
 
         List<ChunkColumnGenerationDelegate>? handlers = api.Event.GetRegisteredWorldGenHandlers("standard")?.OnChunkColumnGen[(int)EnumWorldGenPass.Terrain];
@@ -36,7 +36,7 @@ internal static class TerrainMakers
         Type? over = makers.FirstOrDefault(maker => buildOverVanillas.Contains(maker.FullName));
         if (over != null)
             return NameOf(over);
-        if (makers.Contains(typeof(GenTerra)))
+        if (makers.Contains(typeof(GenTerra)) || EarthTerrain.IsIdle(api))
             return null;
 
         // Whoever comes first builds the land; the rest dress it.

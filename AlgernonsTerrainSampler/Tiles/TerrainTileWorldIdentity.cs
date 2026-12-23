@@ -60,6 +60,8 @@ internal static class TerrainTileWorldIdentity
             writer.Write(generators);
             writer.Write(mod.GenTerra?.Rivers?.Fingerprint ?? "");
             writer.Write(mod.GenTerra?.Alpine?.Fingerprint ?? "");
+            if (mod.GenTerra?.Earth is { } earth)
+                writer.Write(earth.Fingerprint);
             WriteTerraGenConfig(writer);
             writer.Write(mod.WatershedsLoaded);
             writer.Write(mod.WatershedsDetailedSampling);

@@ -61,6 +61,9 @@ public class TerrainSamplerGenTerra : ModStdWorldGen
 
     /// <summary>The land of the Alpine Story mod, or null without it.</summary>
     public AlpineTerrain Alpine { get; private set; }
+
+    /// <summary>The land of the Earth mod, or null in a world that is not one of its own.</summary>
+    public EarthTerrain Earth { get; private set; }
     public NormalizedSimplexNoise GeoUpheavalNoise { get; private set; }
     public LandformsWorldProperty Landforms;
 
@@ -112,6 +115,8 @@ public class TerrainSamplerGenTerra : ModStdWorldGen
         this.Rivers = RiverTerrain.TryCreate(this.api, this.Landforms);
         this.Alpine?.Dispose();
         this.Alpine = AlpineTerrain.TryCreate(this.api);
+        this.Earth?.Dispose();
+        this.Earth = EarthTerrain.TryCreate(this.api);
         if (this.Maps != null)
             this.Maps.Alpine = this.Alpine;
         GenBlockLayers blockLayers = this.api.ModLoader.GetModSystem<GenBlockLayers>();
@@ -255,6 +260,8 @@ public class TerrainSamplerGenTerra : ModStdWorldGen
 
         if (this.Alpine != null)
             return this.Alpine.Height(worldCoordinate.X, worldCoordinate.Z);
+        if (this.Earth != null)
+            return this.Earth.Height(worldCoordinate.X, worldCoordinate.Z);
 
         SmallChunkMapCoordinate currentChunkCoordinate = worldCoordinate.ToChunk();
         TerrainGenerationContext context = CreateTerrainGenerationContext(this, currentChunkCoordinate, includeClimate: true);
@@ -281,7 +288,7 @@ public class TerrainSamplerGenTerra : ModStdWorldGen
     }
 
     public TerrainColumnSample SampleColumn(WorldMapCoordinate worldCoordinate)
-        => this.SampleColumn(worldCoordinate, this.Alpine?.Height(worldCoordinate.X, worldCoordinate.Z));
+        => this.SampleColumn(worldCoordinate, this.Alpine?.Height(worldCoordinate.X, worldCoordinate.Z) ?? this.Earth?.Height(worldCoordinate.X, worldCoordinate.Z));
 
     public TerrainColumnSample SampleColumn(WorldMapCoordinate worldCoordinate, int? heightOverride)
         => this.SampleColumn(worldCoordinate, heightOverride, raiseSeaFloor: !heightOverride.HasValue && this.TerraPrety == null);

@@ -21,8 +21,9 @@ change how the land is made, and are followed by asking their own code or by doi
 | Terra Prety | Its landforms and uplift, alone and with Rivers or Watersheds |
 | Rivers, RiverGen | Valleys and river channels, from the mod's own river regions |
 | Rivers Extended | Its wider valleys, shores and banks. Not how it evens out the land at the edges of map regions, which depends on the order chunks were made in |
-| Watersheds | Its heights with erosion. Not its streams, which depend on what is already generated |
+| Watersheds | Its heights with erosion, and the rivers of Rivers when both are there. Not its own streams, which depend on what is already generated |
 | Alpine Story | Heights, rock, climate and woods |
+| Earth | Heights, with rivers, in worlds made as one of its own. The top rock is wrong in places. Finer heights the mod downloads are used once they are there |
 | Rock Strata Variety, Wilderlands Geology, and any mod that patches `GenRockStrataNew.genBlockColumn` | The top rock |
 | Wilderlands Old World | All but a few sea floors, by up to 4 blocks |
 | Terra Loom, VS Terrain Diffusion | They put their own heights in the sampler's answers |
