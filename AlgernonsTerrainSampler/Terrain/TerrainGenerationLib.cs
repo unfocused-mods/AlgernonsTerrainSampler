@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using Vintagestory.API.Datastructures;
+using Vintagestory.API.Common;
 using Vintagestory.API.MathTools;
 using Vintagestory.ServerMods;
 using Vintagestory.ServerMods.NoObf;
@@ -249,6 +250,29 @@ public static class TerrainGenerationLib
         return columnHeight;
     }
 
+    /// <summary>
+    /// The climate map at a column, as GenBlockLayers looks it up: up to 32 blocks away from the column, by a noise, and in
+    /// the map's own cell there, which can be one beside the chunk's.
+    /// </summary>
+    public static int SampleClimateColor(
+        BlockInChunkMapCoordinate blockColumnInChunkCoordinate,
+        TerrainGenerationContext context,
+        int chunkSize,
+        WorldMapCoordinate worldCoordinate,
+        SimplexNoise distort2dOnAxisX,
+        SimplexNoise distort2dOnAxisZ)
+    {
+        if (context.ClimateMapCorners.IsEmpty)
+            return 0;
+
+        float distortionX = (float)distort2dOnAxisX.Noise(worldCoordinate.X, worldCoordinate.Z);
+        float distortionZ = (float)distort2dOnAxisZ.Noise(worldCoordinate.X, worldCoordinate.Z);
+        float pixels = context.ClimatePixelsPerChunk;
+        return context.ClimateMap.GetUnpaddedColorLerped(
+            (context.ChunkInRegion.X * pixels) + (pixels * (blockColumnInChunkCoordinate.X + distortionX) / chunkSize),
+            (context.ChunkInRegion.Z * pixels) + (pixels * (blockColumnInChunkCoordinate.Z + distortionZ) / chunkSize));
+    }
+
     public static float CalculateRainfallFromClimate(
         BlockInChunkMapCoordinate blockColumnInChunkCoordinate,
         TerrainGenerationContext context,
@@ -261,48 +285,13 @@ public static class TerrainGenerationLib
         if (context.ClimateMapCorners.IsEmpty)
             return -1f;
 
-        double distortionForPosX = distort2dOnAxisX.Noise(worldCoordinate.X, worldCoordinate.Z);
-        double distortionForPosZ = distort2dOnAxisZ.Noise(worldCoordinate.X, worldCoordinate.Z);
+        int climate = SampleClimateColor(blockColumnInChunkCoordinate, context, chunkSize, worldCoordinate, distort2dOnAxisX, distort2dOnAxisZ);
+        int distortionForY = (int)(distort2dOnAxisX.Noise(worldCoordinate.X, worldCoordinate.Z) / 5.0);
 
-        float chunkBlockDelta = 1.0f / chunkSize;
-        float distortedX = (blockColumnInChunkCoordinate.X * chunkBlockDelta) + ((float)distortionForPosX / chunkSize);
-        float distortedZ = (blockColumnInChunkCoordinate.Z * chunkBlockDelta) + ((float)distortionForPosZ / chunkSize);
-
-        int climate = context.ClimateMapCorners.BiLerpRgbColor(distortedX, distortedZ);
-
-        int rainfallRaw = (climate >> 8) & 255;
-
-        int distortionForY = (int)(distortionForPosX / 5.0);
-        int adjustedHeight = terrainHeight + distortionForY;
-
-        int seaLevel = TerraGenConfig.seaLevel;
-        int heightAdjustedRainfall = Math.Clamp(
-            rainfallRaw + ((adjustedHeight - seaLevel) / 2) + (5 * Math.Clamp(8 + seaLevel - adjustedHeight, 0, 8)),
-            0,
-            255);
-
-        return heightAdjustedRainfall / 255f;
-    }
-
-    public static int SampleClimateColor(
-        BlockInChunkMapCoordinate blockColumnInChunkCoordinate,
-        TerrainGenerationContext context,
-        int chunkSize,
-        WorldMapCoordinate worldCoordinate,
-        SimplexNoise distort2dOnAxisX,
-        SimplexNoise distort2dOnAxisZ)
-    {
-        if (context.ClimateMapCorners.IsEmpty)
-            return 0;
-
-        double distortionForPosX = distort2dOnAxisX.Noise(worldCoordinate.X, worldCoordinate.Z);
-        double distortionForPosZ = distort2dOnAxisZ.Noise(worldCoordinate.X, worldCoordinate.Z);
-
-        float chunkBlockDelta = 1.0f / chunkSize;
-        float distortedX = (blockColumnInChunkCoordinate.X * chunkBlockDelta) + ((float)distortionForPosX / chunkSize);
-        float distortedZ = (blockColumnInChunkCoordinate.Z * chunkBlockDelta) + ((float)distortionForPosZ / chunkSize);
-
-        return context.ClimateMapCorners.BiLerpRgbColor(distortedX, distortedZ);
+        // GenBlockLayers asks at the top of the rain height map, which over the sea is the water and not the sea floor. The
+        // game's own method is called, so that a mod that changes it is followed.
+        int surface = Math.Max(terrainHeight, TerraGenConfig.seaLevel - 1);
+        return Climate.GetRainFall((climate >> 8) & 255, surface + distortionForY) / 255f;
     }
 
     public static int ApplySeaLevelRiseAdjustment(int baseHeight, float rainfall, int seaLevel, float kept = 1f)
@@ -324,6 +313,9 @@ public static class TerrainGenerationLib
         public RegionMapCorners UpheavalMapCorners;
         public RegionMapCorners OceanMapCorners;
         public RegionMapCorners ClimateMapCorners;
+        public IntDataMap2D ClimateMap;
+        public float ClimatePixelsPerChunk;
+        public ChunkInRegionMapCoordinate ChunkInRegion;
         public LerpedWeightedIndex2DMap LandLerpMap;
         public TerrainOctaves TerrainOctaves;
 
@@ -357,11 +349,8 @@ public static class TerrainGenerationLib
         IntDataMap2D regionLandformsMap = maps.LandformMap(regionCoordinate, regionSize);
         RegionMapCorners upheavalMapCorners = CornersOf(maps.UpheavalMap(regionCoordinate, regionSize));
         RegionMapCorners oceanMapCorners = CornersOf(maps.OceanMap(regionCoordinate, regionSize));
-        RegionMapCorners climateMapCorners;
-        if (includeClimate)
-            climateMapCorners = CornersOf(maps.ClimateMap(regionCoordinate, regionSize));
-        else
-            climateMapCorners = default;
+        IntDataMap2D climateMap = includeClimate ? maps.ClimateMap(regionCoordinate, regionSize) : null;
+        RegionMapCorners climateMapCorners = CornersOf(climateMap);
 
         LerpedWeightedIndex2DMap landLerpMap = GetOrLoadLerpedLandformMap(
             regionLandformsMap,
@@ -384,6 +373,9 @@ public static class TerrainGenerationLib
             UpheavalMapCorners = upheavalMapCorners,
             OceanMapCorners = oceanMapCorners,
             ClimateMapCorners = climateMapCorners,
+            ClimateMap = climateMap,
+            ClimatePixelsPerChunk = climateMap == null ? 0f : (float)climateMap.InnerSize / regionChunkSize,
+            ChunkInRegion = chunkInRegionCoordinate,
             LandLerpMap = landLerpMap,
             TerrainOctaves = terrainOctaves,
             Rivers = genTerra.Rivers?.ForChunk(currentChunkCoordinate.X, currentChunkCoordinate.Z)

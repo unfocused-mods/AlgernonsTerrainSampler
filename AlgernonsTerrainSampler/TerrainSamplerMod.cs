@@ -152,8 +152,8 @@ public class TerrainSamplerMod : ModSystem
             {
                 Type watershedsCoordinateType = this.watershedsGetHeightMethod.GetParameters()[0].ParameterType;
                 object watershedsCoordinate = Activator.CreateInstance(watershedsCoordinateType, worldCoordinate.X, worldCoordinate.Z);
-                object result = this.watershedsGetHeightMethod.Invoke(this.watershedsGenTerraInstance, [watershedsCoordinate]);
-                return (int)result;
+                object result = WatershedsSeaFloor.Without(() => this.watershedsGetHeightMethod.Invoke(this.watershedsGenTerraInstance, [watershedsCoordinate]));
+                return this.RaiseSeaFloor(worldCoordinate, (int)result);
             }
             catch (Exception ex)
             {
@@ -199,7 +199,7 @@ public class TerrainSamplerMod : ModSystem
 
         try
         {
-            return this.GenTerra.SampleColumn(worldCoordinate, heightOverride);
+            return heightOverride is { } height ? this.GenTerra.SampleColumn(worldCoordinate, height) : this.GenTerra.SampleColumn(worldCoordinate);
         }
         catch (Exception)
         {
@@ -263,8 +263,16 @@ public class TerrainSamplerMod : ModSystem
         if (this.TrySampleWatershedsColumn(worldCoordinate, rethrow: true, out TerrainColumnSample watershedsSample))
             return this.WithRock(watershedsSample, worldCoordinate, rethrow: true);
 
-        return this.WithRock(genTerra.SampleColumn(worldCoordinate, this.SampleWatershedsHeight(worldCoordinate, rethrow: true)), worldCoordinate, rethrow: true);
+        return this.WithRock(this.SampleWatershedsHeight(worldCoordinate, rethrow: true) is { } height
+            ? genTerra.SampleColumn(worldCoordinate, height)
+            : genTerra.SampleColumn(worldCoordinate), worldCoordinate, rethrow: true);
     }
+
+    // Terra Prety takes the step out of the game, and Watersheds leaves it out with it.
+    private int RaiseSeaFloor(WorldMapCoordinate worldCoordinate, int height)
+        => WatershedsSeaFloor.Active && this.GenTerra is { Maps.IsReady: true, TerraPrety: null } genTerra
+            ? genTerra.RaiseSeaFloor(worldCoordinate, height)
+            : height;
 
     private bool TrySampleWatershedsColumn(WorldMapCoordinate worldCoordinate, bool rethrow, out TerrainColumnSample sample)
     {
@@ -277,8 +285,9 @@ public class TerrainSamplerMod : ModSystem
         {
             Type watershedsCoordinateType = this.watershedsSampleColumnMethod.GetParameters()[0].ParameterType;
             object watershedsCoordinate = Activator.CreateInstance(watershedsCoordinateType, worldCoordinate.X, worldCoordinate.Z);
-            object sampleResult = this.watershedsSampleColumnMethod.Invoke(this.watershedsGenTerraInstance, [watershedsCoordinate]);
+            object sampleResult = WatershedsSeaFloor.Without(() => this.watershedsSampleColumnMethod.Invoke(this.watershedsGenTerraInstance, [watershedsCoordinate]));
             sample = this.watershedsSampler.ReadSample(sampleResult);
+            sample = sample with { Height = this.RaiseSeaFloor(worldCoordinate, sample.Height) };
             return true;
         }
         catch (Exception ex) when (!rethrow)
@@ -303,8 +312,8 @@ public class TerrainSamplerMod : ModSystem
         {
             Type watershedsCoordinateType = this.watershedsGetHeightMethod.GetParameters()[0].ParameterType;
             object watershedsCoordinate = Activator.CreateInstance(watershedsCoordinateType, worldCoordinate.X, worldCoordinate.Z);
-            object result = this.watershedsGetHeightMethod.Invoke(this.watershedsGenTerraInstance, [watershedsCoordinate]);
-            return (int)result;
+            object result = WatershedsSeaFloor.Without(() => this.watershedsGetHeightMethod.Invoke(this.watershedsGenTerraInstance, [watershedsCoordinate]));
+            return this.RaiseSeaFloor(worldCoordinate, (int)result);
         }
         catch (Exception ex) when (!rethrow)
         {
@@ -351,6 +360,16 @@ public class TerrainSamplerMod : ModSystem
                     this.watershedsSampler = WatershedsSamplerCompatability.Setup(this.watershedsSampleColumnMethod.ReturnType);
 
                 this.WatershedsLoaded = true;
+                try
+                {
+                    WatershedsSeaFloor.Install(type.Assembly);
+                }
+                catch (Exception ex)
+                {
+                    this.serverAPI.Logger.Warning(
+                        "AlgernonsTerrainSampler: Watersheds' sea floor could not be corrected, so in dry seas it is sampled too high. {0}", ex);
+                }
+
                 return;
             }
         }
@@ -377,6 +396,7 @@ public class TerrainSamplerMod : ModSystem
         this.watershedsGenTerraInstance = null;
         this.watershedsSampler = null;
         this.WatershedsLoaded = false;
+        WatershedsSeaFloor.Remove();
         Mapping.ThreadSafeRegionCache.Dispose();
         Terrain.TerrainGenerationLib.DisposeContextCache();
         base.Dispose();
