@@ -10,6 +10,7 @@ using System.Text.Json;
 using AlgernonsTerrainSampler.Terrain;
 using ModSystem = Vintagestory.API.Common.ModSystem;
 using Vintagestory.API.Config;
+using Vintagestory.API.MathTools;
 using Vintagestory.API.Server;
 using Vintagestory.ServerMods;
 using Vintagestory.ServerMods.NoObf;
@@ -20,6 +21,9 @@ namespace AlgernonsTerrainSampler;
 /// <summary>What a river does to one column. The default is none.</summary>
 public readonly record struct RiverColumn(LandformVariant? Landform, float Valley, bool Carved, int Bed, float Roof, float SeaFloorKept)
 {
+    /// <summary>Blocks to the nearest river, as the mod notes it for the rest of world generation; null when none is near.</summary>
+    public ushort? Distance { get; init; }
+
     /// <summary>Whether <paramref name="posY"/> is in the river's channel, where no ground is left.</summary>
     public bool IsChannel(int posY) => this.Carved && posY > this.Bed && posY < this.Roof;
 }
@@ -32,10 +36,10 @@ public readonly record struct RiverColumn(LandformVariant? Landform, float Valle
 /// <remarks>
 /// <para>
 /// Where the rivers run is asked of the mod's own classes, in regions of 32,768 blocks. One the world generator has made
-/// is used as it is; it does not change. The sampler never has the mod make one, though, because making one reads the game's ocean generator, which is not
-/// thread safe, and Rivers takes the list of places forced to be land out of it for the duration: from another thread that
-/// could change the world. So a region is made with a stand-in for the game's API whose <c>GenMaps</c> holds an ocean
-/// generator of the sampler's own.
+/// is used as it is; it does not change. The sampler never has the mod make one, though, because making one reads the
+/// game's ocean generator, which is not thread safe, and Rivers takes the list of places forced to be land out of it for
+/// the duration: from another thread that could change the world. So a region is made with a stand-in for the game's API
+/// whose <c>GenMaps</c> holds an ocean generator of the sampler's own.
 /// </para>
 /// <para>
 /// Rivers also keeps each region's oceans on disk. Those are read from a copy, so that a region made before some setting
@@ -54,21 +58,40 @@ public abstract class RiverTerrain
     private readonly int aboveSeaLevel;
     private readonly int bankTop;
     private readonly float topFactor;
+    private readonly RiversExtended? extended;
 
     private protected RiverTerrain(ICoreServerAPI api, object config, object valleyNoise, LandformVariant landform)
     {
         dynamic settings = config;
         this.valleyNoise = valleyNoise;
         this.landform = landform;
+        this.extended = RiversExtended.TryCreate(api);
         this.ValleyWidth = (double)settings.maxValleyWidth;
         this.aboveSeaLevel = api.WorldManager.MapSizeY - this.seaLevel;
         this.bankTop = this.seaLevel + (int)settings.heightBoost;
-        this.topFactor = (float)settings.topFactor;
-        this.Fingerprint = config.GetType().Assembly.GetName().Name + JsonSerializer.Serialize(config, config.GetType(), new JsonSerializerOptions { IncludeFields = true });
+        this.topFactor = this.extended?.TopFactor((float)settings.topFactor) ?? (float)settings.topFactor;
+        this.Fingerprint = config.GetType().Assembly.GetName().Name + JsonSerializer.Serialize(config, config.GetType(), new JsonSerializerOptions { IncludeFields = true })
+            + this.extended?.Fingerprint;
     }
 
     /// <summary>The mod and its settings, for the tile cache's identity.</summary>
     public string Fingerprint { get; }
+
+    /// <summary>
+    /// The seed its <c>GenTerra</c> makes the land from. Both use the world's <c>Seed</c>, which since game 1.23 is not the
+    /// one vanilla's land is made from (<see cref="WorldgenSeed"/>); a version that has followed the game is seen by its noise.
+    /// </summary>
+    public int Seed { get; private protected init; }
+
+    private static int SeedOf(ICoreServerAPI api, string generator)
+    {
+        int world = api.WorldManager.Seed, worldgen = WorldgenSeed.Of(api.WorldManager);
+        ModSystem? terra = api.ModLoader.GetModSystem(generator);
+        return terra?.GetType().GetField("terrainNoise", Any)?.GetValue(terra) is NewNormalizedSimplexFractalNoise noise
+            && noise.octaveSeeds.SequenceEqual(NewNormalizedSimplexFractalNoise.FromDefaultOctaves(noise.octaveSeeds.Length, 1.0, 0.9, worldgen).octaveSeeds)
+            ? worldgen
+            : world;
+    }
 
     private protected double ValleyWidth { get; }
 
@@ -117,8 +140,9 @@ public abstract class RiverTerrain
                 return default;
 
             (double distance, double bank) = this.nearest(x, z);
+            ushort whole = (ushort)distance;
             if (distance >= this.rivers.ValleyWidth && distance > 10)
-                return default;
+                return new RiverColumn { Distance = whole };
 
             float land = 1f;
             if (distance < this.rivers.ValleyWidth)
@@ -126,20 +150,22 @@ public abstract class RiverTerrain
                 double open = Math.Max(0.02, this.rivers.Openness(Math.Clamp((double)(float)this.rivers.valleyNoise.GetNoise(x, z) * this.rivers.NoiseExpansion, -1.0, 1.0)));
                 if (open < 1.0)
                 {
-                    land = (float)(open + ((1.0 - open) * (distance / this.rivers.ValleyWidth)));
+                    land = (float)(open + ((1.0 - open) * this.rivers.Falloff(distance / this.rivers.ValleyWidth)));
                     land *= land;
                 }
             }
 
             int depth = (int)(bank * this.rivers.aboveSeaLevel);
-            ushort whole = (ushort)distance;
             return new RiverColumn(
                 this.rivers.landform,
                 1f - land,
                 distance <= 0,
                 this.rivers.bankTop - depth,
                 this.rivers.bankTop + (depth * this.rivers.topFactor),
-                whole >= 10 ? 1f : whole / 10f);
+                whole >= 10 ? 1f : whole / 10f)
+            {
+                Distance = whole,
+            };
         }
     }
 
@@ -154,6 +180,13 @@ public abstract class RiverTerrain
     private protected abstract int ChunksInRegion { get; }
 
     private protected abstract double NoiseExpansion { get; }
+
+    /// <summary>The height a column has once what is done to the land near rivers after it is made is done.</summary>
+    public int Shore(RiverColumn river, int x, int z, int height)
+        => this.extended != null && river.Distance is { } distance ? this.extended.Shore(distance, x, z, height) : height;
+
+    // How far up a valley's side a column is, from how far from the river it is; both 0 to 1.
+    private double Falloff(double distance) => this.extended?.Falloff(distance) ?? distance;
 
     /// <summary>How much of the land is left at a river, from the valley noise in -1 to 1.</summary>
     private protected abstract double Openness(double noise);
@@ -176,6 +209,9 @@ public abstract class RiverTerrain
     {
         private readonly ICoreServerAPI api;
         private readonly Type region;
+        // Further than any river reaches over a region's edge.
+        private const int EdgeChunks = 32;
+
         private readonly dynamic generator;
         private readonly IDictionary? gameRegions;
         private readonly double strengthMin;
@@ -190,6 +226,7 @@ public abstract class RiverTerrain
             this.gameRegions = mod.GetType("Rivers.RiverRegionCache")?.GetField("regions", Any)?.GetValue(null) as IDictionary;
             this.generator = Activator.CreateInstance(Need(mod, "Rivers.RiverGenerator"), api)!;
             this.ChunksInRegion = (int)settings.ChunksInRegion;
+            this.Seed = SeedOf(api, "Rivers.NewGenTerra");
             this.NoiseExpansion = (float)settings.noiseExpansion;
             this.strengthMin = 1f - (float)settings.valleyStrengthMin;
             this.strengthMax = 1f - (float)settings.valleyStrengthMax;
@@ -213,6 +250,10 @@ public abstract class RiverTerrain
 
         private protected override object? GameRegion(int regionX, int regionZ)
         {
+            // Rivers Extended has a region make its neighbours with the API the region was made with, in that API's cache.
+            if (this.extended != null)
+                return null;
+
             dynamic? region = this.gameRegions?[(regionX, regionZ)];
             return region?.IsValueCreated == true ? region!.Value : null;
         }
@@ -242,7 +283,7 @@ public abstract class RiverTerrain
         private protected override Func<int, int, (double Distance, double Bank)>? Nearest(object region, int chunkX, int chunkZ)
         {
             dynamic rivers = region;
-            dynamic segments = rivers.GetSegmentsNearChunk(chunkX, chunkZ);
+            dynamic segments = this.extended == null ? rivers.GetSegmentsNearChunk(chunkX, chunkZ) : this.SegmentsWithNeighbours(rivers, chunkX, chunkZ);
             if (segments.Length == 0)
                 return null;
 
@@ -253,6 +294,32 @@ public abstract class RiverTerrain
                 dynamic sample = this.generator.SampleRiver(segments, x - startX, z - startZ);
                 return ((double)sample.riverDistance, (double)sample.bankFactor);
             };
+        }
+
+        // Rivers Extended looks for rivers over the edge of a region as well, and makes the region there if its API's cache
+        // has none. The sampler's own are put there first: they read the oceans the mod keeps on disk, and are kept.
+        private dynamic SegmentsWithNeighbours(dynamic region, int chunkX, int chunkZ)
+        {
+            (int regionX, int regionZ) = (chunkX / this.ChunksInRegion, chunkZ / this.ChunksInRegion);
+            (int x, int z) = (chunkX % this.ChunksInRegion, chunkZ % this.ChunksInRegion);
+            List<(string Key, object Region)> near = [];
+            for (int dx = x < EdgeChunks ? -1 : 0; dx <= (x >= this.ChunksInRegion - EdgeChunks ? 1 : 0); dx++)
+            {
+                for (int dz = z < EdgeChunks ? -1 : 0; dz <= (z >= this.ChunksInRegion - EdgeChunks ? 1 : 0); dz++)
+                {
+                    (int otherX, int otherZ) = (regionX + dx, regionZ + dz);
+                    if (dx != 0 || dz != 0)
+                        near.Add(($"{otherX}-{otherZ}", this.regions.GetOrAdd(otherX, otherZ, () => this.MakeRegion(otherX, otherZ))));
+                }
+            }
+
+            ICoreServerAPI own = region.sapi;
+            lock (own)
+            {
+                foreach ((string key, object other) in near)
+                    own.ObjectCache[key] = other;
+                return region.GetSegmentsNearChunk(chunkX, chunkZ);
+            }
         }
     }
 
@@ -275,6 +342,7 @@ public abstract class RiverTerrain
             this.plate = Need(mod, "RiverGen.TectonicPlate");
             this.segment = Need(mod, "RiverGen.RiverSegment");
             this.generator = Activator.CreateInstance(Need(mod, "RiverGen.RiverGenerator"), api)!;
+            this.Seed = SeedOf(api, "RiverGen.NewGenTerra");
             this.ChunksInRegion = (int)settings.zoneSize * (int)settings.zonesInPlate / ChunkSize;
             this.distanceToLine = Need(mod, "RiverGen.RiverMath").GetMethod("DistanceToLine", Any)!
                 .CreateDelegate<Func<Vintagestory.API.MathTools.Vec2d, Vintagestory.API.MathTools.Vec2d, Vintagestory.API.MathTools.Vec2d, double>>() is { } distance
@@ -368,13 +436,17 @@ public abstract class RiverTerrain
 
     /// <summary>
     /// The game's API as a river region sees it: the same but for <c>GenMaps</c>, which has an ocean generator of the
-    /// sampler's own, and for the save's identifier, which names the folder Rivers keeps its regions in.
+    /// sampler's own, for map regions, which have the sampler's climate and nothing else, for the object cache, which the
+    /// game's thread writes to, and for the save's identifier, which names the folder Rivers keeps its regions in.
     /// </summary>
     public class StandInApi : DispatchProxy
     {
         private object target = null!;
         private GenMaps maps = null!;
         private string saveFolder = null!;
+        private Dictionary<string, object> objects = null!;
+        private GenMapsSubstitutions.SamplerGenMaps sampler = null!;
+        private int regionSize;
 
         internal static ICoreServerAPI Create(ICoreServerAPI api, string saveFolder)
         {
@@ -384,15 +456,34 @@ public abstract class RiverTerrain
                 noiseSizeOcean = api.WorldManager.RegionSize / TerraGenConfig.oceanMapScale,
                 oceanGen = GenMapsSubstitutions.SamplerGenMaps.MakeOceanLayer(api, game),
             };
-            return (ICoreServerAPI)Wrap(typeof(ICoreServerAPI), api, maps, saveFolder);
+            return (ICoreServerAPI)new StandInApi
+            {
+                maps = maps,
+                saveFolder = saveFolder,
+                objects = [],
+                sampler = api.ModLoader.GetModSystem<GenMapsSubstitutions.SamplerGenMaps>(),
+                regionSize = api.WorldManager.RegionSize,
+            }.Wrap(typeof(ICoreServerAPI), api);
         }
 
-        private static object Wrap(Type type, object target, GenMaps maps, string saveFolder)
+        // Rivers Extended asks for the climate where a river would start. Without a region it would make the map itself, with
+        // the game's generator and in a dictionary it shares with the world generator's thread.
+        private static Vintagestory.API.Common.IMapRegion Region(GenMapsSubstitutions.SamplerGenMaps sampler, int x, int z, int size)
+        {
+            Vintagestory.API.Datastructures.IntDataMap2D climate = sampler.UnforcedClimateMap(new RegionMapCoordinate(x, z), size);
+            return StandIn.Of<Vintagestory.API.Common.IMapRegion>((method, _) => method == "get_ClimateMap" ? climate : throw new NotSupportedException(method));
+        }
+
+        // The same stand-in over another part of the API.
+        private object Wrap(Type type, object target)
         {
             StandInApi proxy = (StandInApi)DispatchProxy.Create(type, typeof(StandInApi));
             proxy.target = target;
-            proxy.maps = maps;
-            proxy.saveFolder = saveFolder;
+            proxy.maps = this.maps;
+            proxy.saveFolder = this.saveFolder;
+            proxy.objects = this.objects;
+            proxy.sampler = this.sampler;
+            proxy.regionSize = this.regionSize;
             return proxy;
         }
 
@@ -400,6 +491,10 @@ public abstract class RiverTerrain
         {
             if (method!.Name == "get_SavegameIdentifier")
                 return this.saveFolder;
+            if (method.Name == "get_ObjectCache")
+                return this.objects;
+            if (method.Name == "GetMapRegion" && args is [int regionX, int regionZ])
+                return Region(this.sampler, regionX, regionZ, this.regionSize);
 
             if (method.Name == "GetModSystem" && method.IsGenericMethod && method.GetGenericArguments()[0] == typeof(GenMaps))
                 return this.maps;
@@ -407,7 +502,7 @@ public abstract class RiverTerrain
             try
             {
                 object? result = method.Invoke(this.target, args);
-                return result != null && method.Name is "get_ModLoader" or "get_World" ? Wrap(method.ReturnType, result!, this.maps, this.saveFolder) : result;
+                return result != null && method.Name is "get_ModLoader" or "get_World" or "get_WorldManager" ? this.Wrap(method.ReturnType, result!) : result;
             }
             catch (TargetInvocationException ex) when (ex.InnerException != null)
             {

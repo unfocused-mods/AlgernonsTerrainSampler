@@ -25,8 +25,9 @@ namespace AlgernonsTerrainSampler.GenMapsSubstitutions;
 /// not the game's: a map layer keeps a random state, and the game's own worldgen thread uses its instances meanwhile.
 /// </para>
 /// <para>
-/// A world generator other than vanilla's strata (a mod replacing <c>GenRockStrataNew</c>) gets vanilla's answer here; an
-/// adapter for it belongs in this class, so that consumers of the sampler need not know.
+/// A mod that patches how vanilla fills a column is asked itself (<see cref="PatchedRock"/>). A world generator other than
+/// vanilla's strata (a mod replacing <c>GenRockStrataNew</c>) gets vanilla's answer here; an adapter for it belongs in this
+/// class, so that consumers of the sampler need not know.
 /// </para>
 /// </remarks>
 public sealed class RockStrataSampler
@@ -49,12 +50,17 @@ public sealed class RockStrataSampler
     private readonly MemoryCache regions = new(new MemoryCacheOptions { SizeLimit = RegionsKept, CompactionPercentage = 0.25 });
     private readonly object[] regionLocks = new object[64];
 
+    private readonly PatchedRock? patched;
+    private readonly ICoreServerAPI api;
+
     [ThreadStatic]
     private static float[]? weightScratch;
 
     private RockStrataSampler(ICoreServerAPI api, RockStrataConfig strata, int defaultRockId)
     {
+        this.api = api;
         this.strata = strata;
+        this.patched = PatchedRock.TryCreate(api);
         this.regionSize = api.WorldManager.RegionSize;
         this.regionChunkSize = this.regionSize / Mapping.CHUNK_SIZE;
         this.seaLevel = TerraGenConfig.seaLevel;
@@ -208,6 +214,9 @@ public sealed class RockStrataSampler
 
     private string TopRockIn(RegionRock region, int worldX, int worldZ, int height)
     {
+        if (this.patched != null)
+            return CodeOf(this.api, this.patched.TopBlock(region.Provinces, region.Strata, worldX, worldZ, height));
+
         int chunkX = worldX / Mapping.CHUNK_SIZE;
         int chunkZ = worldZ / Mapping.CHUNK_SIZE;
         int lx = worldX - (chunkX * Mapping.CHUNK_SIZE);

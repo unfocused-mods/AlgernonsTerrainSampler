@@ -121,7 +121,7 @@ public class TerrainSamplerGenTerra : ModStdWorldGen
         this.NoiseScale = Math.Max(1, this.TerrainScaleHeight / 256f);
         this.NumberOfOctaves = TerraGenConfig.GetTerrainOctaveCount(this.TerrainScaleHeight);
 
-        int seed = WorldgenSeed.Of(this.api.WorldManager);
+        int seed = this.Rivers?.Seed ?? WorldgenSeed.Of(this.api.WorldManager);
 
         this.TerrainNoise = TerrainSamplerNormalizedSimplexFractalNoise.FromDefaultOctaves(
             this.NumberOfOctaves, 0.0005 * NewSimplexNoiseLayer.OldToNewFrequency / this.NoiseScale, 0.9, seed);
@@ -270,6 +270,7 @@ public class TerrainSamplerGenTerra : ModStdWorldGen
 
         int baseHeight = CalculateColumnHeight(
             blockColumnInChunkCoordinate, context, this.Landforms, columnNoise, heightDistortion, this.MapSizeY, river);
+        baseHeight = this.Rivers?.Shore(river, worldCoordinate.X, worldCoordinate.Z, baseHeight) ?? baseHeight;
 
         float rainfall = CalculateRainfallFromClimate(
             blockColumnInChunkCoordinate, context, CHUNK_SIZE, baseHeight, worldCoordinate, this.ClimateDistortX, this.ClimateDistortZ);
@@ -329,6 +330,7 @@ public class TerrainSamplerGenTerra : ModStdWorldGen
 
             height = CalculateColumnHeight(
                 blockColumnInChunkCoordinate, context, this.Landforms, columnNoise, heightDistortion, this.MapSizeY, river);
+            height = this.Rivers?.Shore(river, worldCoordinate.X, worldCoordinate.Z, height) ?? height;
         }
 
         float rainfall = CalculateRainfallFromClimate(

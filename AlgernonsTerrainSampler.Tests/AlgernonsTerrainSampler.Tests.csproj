@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
-  <!-- The tile service, its caches and its protocol, tested without the game: none of them touch a game type. -->
+  <!-- The tile service, its caches and its protocol, tested without the game: of its types they touch only a few interfaces. -->
   <PropertyGroup>
     <TargetFramework>net10.0-windows</TargetFramework>
     <OutputType>Exe</OutputType>
@@ -25,6 +25,10 @@
   <ItemGroup>
     <Reference Include="protobuf-net">
       <HintPath>$(GameDirectory)/Lib/protobuf-net.dll</HintPath>
+    </Reference>
+    <!-- For the interfaces a stand-in column answers. -->
+    <Reference Include="VintagestoryAPI">
+      <HintPath>$(GameDirectory)/VintagestoryAPI.dll</HintPath>
     </Reference>
   </ItemGroup>
 

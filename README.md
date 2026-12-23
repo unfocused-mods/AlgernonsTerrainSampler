@@ -11,6 +11,25 @@ Refer to https://mods.vintagestory.at/algernonsterrainsampler for info about thi
   a dedicated server. `TerrainTileSystem.ServerInstance` or `ClientInstance`, then `RequestTile`.
   [docs/tile-service.md](docs/tile-service.md) has the design, the API and the settings.
 
+## Terrain generation mods
+
+A mod that only adds or changes landforms, climate or block layers by assets is followed without anything special. These
+change how the land is made, and are followed by asking their own code or by doing as they do (since 2.0.0):
+
+| Mod | What is followed |
+| --- | --- |
+| Terra Prety | Its landforms and uplift, alone and with Rivers or Watersheds |
+| Rivers, RiverGen | Valleys and river channels, from the mod's own river regions |
+| Rivers Extended | Its wider valleys, shores and banks. Not how it evens out the land at the edges of map regions, which depends on the order chunks were made in |
+| Watersheds | Its heights with erosion. Not its streams, which depend on what is already generated |
+| Alpine Story | Heights, rock, climate and woods |
+| Rock Strata Variety, Wilderlands Geology, and any mod that patches `GenRockStrataNew.genBlockColumn` | The top rock |
+| Wilderlands Old World | All but a few sea floors, by up to 4 blocks |
+| Terra Loom, VS Terrain Diffusion | They put their own heights in the sampler's answers |
+
+A mod that builds the land in some other way and is not known here (I Want Realistic Worlds is one) is named in the log, and
+the tile service is off in its worlds: no terrain is better than terrain that is not there.
+
 ## For server operators
 
 The tile service is on by default: any player whose client mods ask can have the terrain, climate and top rock of land
