@@ -39,6 +39,7 @@ public class TerrainSamplerMod : ModSystem
     private object watershedsGenTerraInstance;
     private System.Func<object, int> watershedsErodedHeight;
     private WatershedsSamplerCompatability watershedsSampler;
+    private WatershedsRivers watershedsRivers;
 
     public override bool ShouldLoad(EnumAppSide side) => side == EnumAppSide.Server;
 
@@ -155,7 +156,7 @@ public class TerrainSamplerMod : ModSystem
                 object watershedsCoordinate = Activator.CreateInstance(watershedsCoordinateType, worldCoordinate.X, worldCoordinate.Z);
                 object result = WatershedsSeaFloor.Without(() => this.watershedsErodedHeight?.Invoke(watershedsCoordinate)
                     ?? this.watershedsGetHeightMethod.Invoke(this.watershedsGenTerraInstance, [watershedsCoordinate]));
-                return this.RaiseSeaFloor(worldCoordinate, (int)result);
+                return this.FinishWatersheds(worldCoordinate, (int)result);
             }
             catch (Exception ex)
             {
@@ -279,6 +280,10 @@ public class TerrainSamplerMod : ModSystem
             ? genTerra.RaiseSeaFloor(worldCoordinate, height)
             : height;
 
+    // What the world generator still does to a height Watersheds has just answered: a river's bed is cut, or a dry sea floor raised.
+    private int FinishWatersheds(WorldMapCoordinate worldCoordinate, int height)
+        => this.watershedsRivers?.HeightInChannel(worldCoordinate.X, worldCoordinate.Z) ?? this.RaiseSeaFloor(worldCoordinate, height);
+
     private bool TrySampleWatershedsColumn(WorldMapCoordinate worldCoordinate, bool rethrow, out TerrainColumnSample sample)
     {
         sample = default;
@@ -293,7 +298,7 @@ public class TerrainSamplerMod : ModSystem
             object sampleResult = WatershedsSeaFloor.Without(() => this.watershedsSampleColumnMethod.Invoke(this.watershedsGenTerraInstance, [watershedsCoordinate]));
             sample = this.watershedsSampler.ReadSample(sampleResult);
             int height = this.watershedsErodedHeight == null ? sample.Height : WatershedsSeaFloor.Without(() => this.watershedsErodedHeight(watershedsCoordinate));
-            sample = sample with { Height = this.RaiseSeaFloor(worldCoordinate, height) };
+            sample = sample with { Height = this.FinishWatersheds(worldCoordinate, height) };
             return true;
         }
         catch (Exception ex) when (!rethrow)
@@ -320,7 +325,7 @@ public class TerrainSamplerMod : ModSystem
             object watershedsCoordinate = Activator.CreateInstance(watershedsCoordinateType, worldCoordinate.X, worldCoordinate.Z);
             object result = WatershedsSeaFloor.Without(() => this.watershedsErodedHeight?.Invoke(watershedsCoordinate)
                     ?? this.watershedsGetHeightMethod.Invoke(this.watershedsGenTerraInstance, [watershedsCoordinate]));
-            return this.RaiseSeaFloor(worldCoordinate, (int)result);
+            return this.FinishWatersheds(worldCoordinate, (int)result);
         }
         catch (Exception ex) when (!rethrow)
         {
@@ -378,6 +383,16 @@ public class TerrainSamplerMod : ModSystem
                         "AlgernonsTerrainSampler: Watersheds' sea floor could not be corrected, so in dry seas it is sampled too high. {0}", ex);
                 }
 
+                try
+                {
+                    this.watershedsRivers = WatershedsRivers.TryCreate(this.serverAPI, type.Assembly);
+                }
+                catch (Exception ex)
+                {
+                    this.serverAPI.Logger.Warning(
+                        "AlgernonsTerrainSampler: the rivers in Watersheds' land could not be corrected, so their beds are sampled some blocks too low. {0}", ex);
+                }
+
                 return;
             }
         }
@@ -405,6 +420,8 @@ public class TerrainSamplerMod : ModSystem
         this.watershedsErodedHeight = null;
         this.watershedsSampler = null;
         this.WatershedsLoaded = false;
+        this.watershedsRivers?.Dispose();
+        this.watershedsRivers = null;
         WatershedsSeaFloor.Remove();
         Mapping.ThreadSafeRegionCache.Dispose();
         Terrain.TerrainGenerationLib.DisposeContextCache();
