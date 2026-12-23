@@ -204,7 +204,8 @@ public static class TerrainGenerationLib
         LandformsWorldProperty worldLandforms,
         TerrainSamplerNormalizedSimplexFractalNoise.ColumnNoise columnNoise,
         float heightDistortion,
-        int mapSizeY)
+        int mapSizeY,
+        RiverColumn river = default)
     {
         int columnHeight = 0;
         int taperThreshold = (int)(mapSizeY * 0.9f);
@@ -225,6 +226,11 @@ public static class TerrainGenerationLib
                 out float distortedPosYSlide);
 
             double threshold = SumLandformThresholdAt(distortedPosYBase, distortedPosYSlide, columnWeightedIndices, worldLandforms);
+            if (river.Valley > 0f)
+            {
+                threshold = (threshold * (1f - river.Valley))
+                    + (ContinueSampleDisplacedYThreshold(distortedPosYBase, distortedPosYSlide, river.Landform.TerrainYThresholds) * river.Valley);
+            }
 
             double geoUpheavalTaper = CalcGeoUpheavalTaper(posY, heightDistortion, taperThreshold, geoUpheavalAmplitude, mapSizeY);
             threshold += geoUpheavalTaper;
@@ -236,7 +242,7 @@ public static class TerrainGenerationLib
 
             double noiseSign = FindNoiseSignAtHeight(columnNoise, posY, threshold);
 
-            if (noiseSign > 0)
+            if (noiseSign > 0 && !river.IsChannel(posY))
                 columnHeight = posY;
         }
 
@@ -299,11 +305,11 @@ public static class TerrainGenerationLib
         return context.ClimateMapCorners.BiLerpRgbColor(distortedX, distortedZ);
     }
 
-    public static int ApplySeaLevelRiseAdjustment(int baseHeight, float rainfall, int seaLevel)
+    public static int ApplySeaLevelRiseAdjustment(int baseHeight, float rainfall, int seaLevel, float kept = 1f)
     {
         if (baseHeight < seaLevel)
         {
-            int sealevelrise = (int)Math.Min(Math.Max(0f, (0.5f - rainfall) * 40f), seaLevel - baseHeight);
+            int sealevelrise = (int)Math.Min(Math.Max(0f, (0.5f - rainfall) * 40f) * kept, seaLevel - baseHeight);
             return Math.Max(baseHeight + sealevelrise - 1, baseHeight);
         }
 
@@ -320,6 +326,9 @@ public static class TerrainGenerationLib
         public RegionMapCorners ClimateMapCorners;
         public LerpedWeightedIndex2DMap LandLerpMap;
         public TerrainOctaves TerrainOctaves;
+
+        /// <summary>The rivers near the chunk, or null in a world without a river mod.</summary>
+        public RiverTerrain.Chunk Rivers;
     }
 
     // Padding numbers are hardcoded in, so they can get mismatched from basegame
@@ -376,7 +385,8 @@ public static class TerrainGenerationLib
             OceanMapCorners = oceanMapCorners,
             ClimateMapCorners = climateMapCorners,
             LandLerpMap = landLerpMap,
-            TerrainOctaves = terrainOctaves
+            TerrainOctaves = terrainOctaves,
+            Rivers = genTerra.Rivers?.ForChunk(currentChunkCoordinate.X, currentChunkCoordinate.Z)
         };
 
         if (cache.Count >= MaxContextCacheSize)

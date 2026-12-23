@@ -38,10 +38,13 @@ public class TerrainSamplerGenTerra : ModStdWorldGen
     public int MapSizeY => this.api.WorldManager.MapSizeY;
 
     /// <summary>The world height the terrain's scale is worked out for: the world's own, or less with Terra Prety.</summary>
-    public int TerrainScaleHeight => this.MapSizeY - (this.TerraPrety?.LoweredBy ?? 0);
+    public int TerrainScaleHeight => this.MapSizeY - (this.Rivers == null ? this.TerraPrety?.LoweredBy ?? 0 : 0);
 
     /// <summary>What Terra Prety changes in this world, or null without it.</summary>
     public TerraPretyCompatibility TerraPrety { get; private set; }
+
+    /// <summary>The Rivers or RiverGen mod's rivers, or null without either. Its terrain takes the place of Terra Prety's.</summary>
+    public RiverTerrain Rivers { get; private set; }
 
     public int RegionSize => this.api.WorldManager.RegionSize;
     public int RegionChunkSize { get; private set; }
@@ -99,6 +102,7 @@ public class TerrainSamplerGenTerra : ModStdWorldGen
         this.RegionChunkSize = this.RegionSize / CHUNK_SIZE;
 
         this.TerraPrety = TerraPretyCompatibility.TryCreate(this.api);
+        this.Rivers = RiverTerrain.TryCreate(this.api, this.Landforms);
         this.NoiseScale = Math.Max(1, this.TerrainScaleHeight / 256f);
         this.NumberOfOctaves = TerraGenConfig.GetTerrainOctaveCount(this.TerrainScaleHeight);
 
@@ -141,7 +145,8 @@ public class TerrainSamplerGenTerra : ModStdWorldGen
         WorldMapCoordinate worldCoordinate,
         BlockInChunkMapCoordinate blockColumnInChunkCoordinate,
         RegionMapCorners upheavalMapCorners,
-        RegionMapCorners oceanMapCorners)
+        RegionMapCorners oceanMapCorners,
+        RiverColumn river = default)
     {
         VectorXZ baseDistortion = NewDistortionNoise(worldCoordinate, this.Distort2dOnAxisX, this.Distort2dOnAxisZ);
 
@@ -155,7 +160,7 @@ public class TerrainSamplerGenTerra : ModStdWorldGen
             geoDistortionThreshold,
             geoDistortionMultiplier * maxDistortionAmount);
 
-        float upheavalDistortion = this.TerraPrety != null
+        float upheavalDistortion = this.TerraPrety != null && this.Rivers == null
             ? CalcUpliftDistortion(upheavalMapCorners, blockColumnInChunkCoordinate, CHUNK_SIZE)
             : CalcUpheavalDistortion(
                 upheavalMapCorners,
@@ -164,6 +169,8 @@ public class TerrainSamplerGenTerra : ModStdWorldGen
                 geoDistortion,
                 this.GeoUpheavalNoise,
                 CHUNK_SIZE);
+
+        upheavalDistortion *= 1f - river.Valley;
 
         float oceanDistortion = CalcOceanDistortion(
             oceanMapCorners,
@@ -180,7 +187,8 @@ public class TerrainSamplerGenTerra : ModStdWorldGen
         BlockInChunkMapCoordinate blockColumnInChunkCoordinate,
         TerrainOctaves terrainOctaves,
         WorldMapCoordinate columnWorldCoordinate,
-        VectorXZ terrainDistortion)
+        VectorXZ terrainDistortion,
+        RiverColumn river = default)
     {
         float chunkBlockDelta = 1.0f / CHUNK_SIZE;
         float blockX = blockColumnInChunkCoordinate.X * chunkBlockDelta;
@@ -206,6 +214,11 @@ public class TerrainSamplerGenTerra : ModStdWorldGen
                 terrainOctaves.OctaveThresholdX3[i],
                 blockX,
                 blockZ);
+            if (river.Valley > 0f)
+            {
+                lerpedAmplitudes[i] = GameMath.Lerp(lerpedAmplitudes[i], river.Landform.TerrainOctaves[i], river.Valley);
+                lerpedThresholds[i] = GameMath.Lerp(lerpedThresholds[i], river.Landform.TerrainOctaveThresholds[i], river.Valley);
+            }
         }
 
         double verticalNoiseRelativeFrequency = 0.5 / TerraGenConfig.terrainNoiseVerticalScale;
@@ -230,19 +243,20 @@ public class TerrainSamplerGenTerra : ModStdWorldGen
 
         BlockInChunkMapCoordinate blockColumnInChunkCoordinate = worldCoordinate.ToBlockInChunk();
 
+        RiverColumn river = context.Rivers?.At(worldCoordinate.X, worldCoordinate.Z) ?? default;
         (VectorXZ terrainDistortion, float heightDistortion, _) = this.CreateDistortionEffectsForColumn(
-            worldCoordinate, blockColumnInChunkCoordinate, context.UpheavalMapCorners, context.OceanMapCorners);
+            worldCoordinate, blockColumnInChunkCoordinate, context.UpheavalMapCorners, context.OceanMapCorners, river);
 
         TerrainSamplerNormalizedSimplexFractalNoise.ColumnNoise columnNoise = this.CreateColumnNoise(
-            blockColumnInChunkCoordinate, context.TerrainOctaves, worldCoordinate, terrainDistortion);
+            blockColumnInChunkCoordinate, context.TerrainOctaves, worldCoordinate, terrainDistortion, river);
 
         int baseHeight = CalculateColumnHeight(
-            blockColumnInChunkCoordinate, context, this.Landforms, columnNoise, heightDistortion, this.MapSizeY);
+            blockColumnInChunkCoordinate, context, this.Landforms, columnNoise, heightDistortion, this.MapSizeY, river);
 
         float rainfall = CalculateRainfallFromClimate(
             blockColumnInChunkCoordinate, context, CHUNK_SIZE, baseHeight, worldCoordinate, this.Distort2dOnAxisX, this.Distort2dOnAxisZ);
         if (rainfall >= 0f && this.TerraPrety == null)
-            baseHeight = ApplySeaLevelRiseAdjustment(baseHeight, rainfall, TerraGenConfig.seaLevel);
+            baseHeight = ApplySeaLevelRiseAdjustment(baseHeight, rainfall, TerraGenConfig.seaLevel, river.Landform == null ? 1f : river.SeaFloorKept);
 
         return baseHeight;
     }
@@ -262,27 +276,29 @@ public class TerrainSamplerGenTerra : ModStdWorldGen
         BlockInChunkMapCoordinate blockColumnInChunkCoordinate = worldCoordinate.ToBlockInChunk();
 
         int height;
+        RiverColumn river = default;
         if (heightOverride.HasValue)
         {
             height = heightOverride.Value;
         }
         else
         {
+            river = context.Rivers?.At(worldCoordinate.X, worldCoordinate.Z) ?? default;
             (VectorXZ terrainDistortion, float heightDistortion, _) = this.CreateDistortionEffectsForColumn(
-                worldCoordinate, blockColumnInChunkCoordinate, context.UpheavalMapCorners, context.OceanMapCorners);
+                worldCoordinate, blockColumnInChunkCoordinate, context.UpheavalMapCorners, context.OceanMapCorners, river);
 
             TerrainSamplerNormalizedSimplexFractalNoise.ColumnNoise columnNoise = this.CreateColumnNoise(
-                blockColumnInChunkCoordinate, context.TerrainOctaves, worldCoordinate, terrainDistortion);
+                blockColumnInChunkCoordinate, context.TerrainOctaves, worldCoordinate, terrainDistortion, river);
 
             height = CalculateColumnHeight(
-                blockColumnInChunkCoordinate, context, this.Landforms, columnNoise, heightDistortion, this.MapSizeY);
+                blockColumnInChunkCoordinate, context, this.Landforms, columnNoise, heightDistortion, this.MapSizeY, river);
         }
 
         float rainfall = CalculateRainfallFromClimate(
             blockColumnInChunkCoordinate, context, CHUNK_SIZE, height, worldCoordinate, this.Distort2dOnAxisX, this.Distort2dOnAxisZ);
 
         if (!heightOverride.HasValue && rainfall >= 0f && this.TerraPrety == null)
-            height = ApplySeaLevelRiseAdjustment(height, rainfall, TerraGenConfig.seaLevel);
+            height = ApplySeaLevelRiseAdjustment(height, rainfall, TerraGenConfig.seaLevel, river.Landform == null ? 1f : river.SeaFloorKept);
 
         int climateColor = SampleClimateColor(
             blockColumnInChunkCoordinate, context, CHUNK_SIZE, worldCoordinate, this.Distort2dOnAxisX, this.Distort2dOnAxisZ);

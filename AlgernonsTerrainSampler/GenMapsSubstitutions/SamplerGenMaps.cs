@@ -251,10 +251,7 @@ public sealed class SamplerGenMaps : ModSystem
         MapLayerBase?[] own = new MapLayerBase?[Layers.Length];
         long seed = WorldgenSeed.Of(api.WorldManager);
         ITreeAttribute config = api.WorldManager.SaveGame.WorldConfiguration;
-        float landcover = StringUtil.ToFloat(config.GetString("landcover", "1"), 1f);
-        float oceanScaleMul = StringUtil.ToFloat(config.GetString("oceanscale", "1"), 1f);
         float landformScale = StringUtil.ToFloat(config.GetString("landformScale", "1.0"), 1f);
-        bool requiresSpawnOffset = GameVersion.IsLowerVersionThan(api.WorldManager.SaveGame.CreatedGameVersion, "1.20.0-pre.14");
         NoiseClimate climateNoise = MakeClimateNoise(api, seed, config);
 
         void Make(Layer layer, Func<MapLayerBase> make)
@@ -279,7 +276,7 @@ public sealed class SamplerGenMaps : ModSystem
         // starts, and the ocean layer reads it as it generates.
         Make(Layer.Ocean, () => gameMaps.requireLandAt.Count == 0
             ? throw new InvalidOperationException("vanilla's GenMaps forced no land at spawn")
-            : GenMaps.GetOceanMapGen(seed + 1873, landcover, TerraGenConfig.oceanMapScale, oceanScaleMul, gameMaps.requireLandAt, requiresSpawnOffset));
+            : MakeOceanLayer(api, gameMaps));
         Make(Layer.Forest, () => GenMaps.GetForestMapGen(seed + 2, TerraGenConfig.forestMapScale));
         Make(Layer.Shrub, () => GenMaps.GetForestMapGen(seed + 109, TerraGenConfig.shrubMapScale));
 
@@ -291,6 +288,19 @@ public sealed class SamplerGenMaps : ModSystem
             landformScale,
             NoiseLandforms.LandformsProperty ?? throw new InvalidOperationException("the sampler's landforms are not loaded")));
         return own;
+    }
+
+    /// <summary>A copy of the game's ocean generator, reading the game's own list of places forced to be land.</summary>
+    internal static MapLayerBase MakeOceanLayer(ICoreServerAPI api, GenMaps gameMaps)
+    {
+        ITreeAttribute config = api.WorldManager.SaveGame.WorldConfiguration;
+        return GenMaps.GetOceanMapGen(
+            WorldgenSeed.Of(api.WorldManager) + 1873,
+            StringUtil.ToFloat(config.GetString("landcover", "1"), 1f),
+            TerraGenConfig.oceanMapScale,
+            StringUtil.ToFloat(config.GetString("oceanscale", "1"), 1f),
+            gameMaps.requireLandAt,
+            GameVersion.IsLowerVersionThan(api.WorldManager.SaveGame.CreatedGameVersion, "1.20.0-pre.14"));
     }
 
     // Each of the game's generators against its copy, on the same test regions. Safe to call the game's here: the game
