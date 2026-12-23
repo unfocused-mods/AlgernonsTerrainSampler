@@ -3,6 +3,7 @@ using System;
 using System.Linq;
 using System.Reflection;
 using System.Threading;
+using Vintagestory.API.Datastructures;
 using Vintagestory.API.Server;
 using ModSystem = Vintagestory.API.Common.ModSystem;
 
@@ -15,6 +16,9 @@ namespace AlgernonsTerrainSampler;
 /// </summary>
 public sealed class AlpineTerrain : IDisposable
 {
+    /// <summary>The rock its land is made of. Its strata start five blocks down.</summary>
+    public const string Rock = "game:rock-granite";
+
     // Chunks between two mountains, as the mod's own generator has it.
     private const int ChunksApart = 15;
     private const BindingFlags Any = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
@@ -23,6 +27,13 @@ public sealed class AlpineTerrain : IDisposable
     private readonly MethodInfo elementsOf;
     private readonly MethodInfo highest;
     private readonly object?[] managerArguments;
+    private readonly object?[] mapArguments;
+    private readonly MethodInfo regionHeights;
+    private readonly Func<int, int> rainAt;
+    private readonly Func<int, int> temperatureAt;
+    private readonly Func<int, int> forestAt;
+    private readonly Func<int, int> shrubsAt;
+    private readonly int chunksInRegion;
     private readonly ThreadLocal<(int X, int Z, object Manager, object Elements)?> chunk = new();
 
     private AlpineTerrain(ICoreServerAPI api, ModSystem mod)
@@ -39,6 +50,19 @@ public sealed class AlpineTerrain : IDisposable
         [
             api, Field(generator, "uTool"), 0, 0, Field(generator, "min_height_custom"), Field(generator, "max_height_custom"), Field(generator, "height_maps"),
         ];
+
+        // Its AlpineFloor writes the climate and the woods over the game's, by the height of the mountains there.
+        object floor = Field(mod, "alpineFloor");
+        this.mapArguments = [.. this.managerArguments];
+        this.mapArguments[6] = Field(floor, "regionMaps");
+        this.regionHeights = Need(manager.GetMethod("generateRegionMap", Any), "generateRegionMap");
+        this.chunksInRegion = api.WorldManager.RegionSize / Mapping.CHUNK_SIZE;
+        this.rainAt = Rule("getRainFromHeight");
+        this.temperatureAt = Rule("getTemperatureFromHeight");
+        this.forestAt = Rule("getForestFromHeight");
+        this.shrubsAt = Rule("getShrubFromHeight");
+        Func<int, int> Rule(string name) => Need(floor.GetType().GetMethod(name, Any), name).CreateDelegate<Func<int, int>>(floor);
+
         this.Fingerprint = mod.GetType().Assembly.GetName().Name + mod.Mod.Info.Version;
     }
 
@@ -91,6 +115,30 @@ public sealed class AlpineTerrain : IDisposable
         }
 
         return level + (raised ? 1 : 0) - 1;
+    }
+
+    /// <summary>The climate it gives a map region, over the game's.</summary>
+    public void Climate(IntDataMap2D map, int regionX, int regionZ)
+        => this.Over(map, regionX, regionZ, 1f, (_, height) => (Math.Clamp(this.temperatureAt(height), 0, 255) << 16) + (this.rainAt(height) << 8));
+
+    /// <summary>
+    /// The woods it leaves a map region. It thins the game's by a step with every chunk column it makes, down to a fifth of
+    /// what the height can have, so this is where it starts from.
+    /// </summary>
+    public void Forest(IntDataMap2D map, int regionX, int regionZ)
+        => this.Over(map, regionX, regionZ, 1f, (now, height) => (int)Math.Clamp(now, this.forestAt(height) * 0.2, this.forestAt(height)));
+
+    /// <summary>The shrubs it gives a map region.</summary>
+    public void Shrubs(IntDataMap2D map, int regionX, int regionZ)
+        => this.Over(map, regionX, regionZ, 0.5f, (_, height) => this.shrubsAt(height));
+
+    private void Over(IntDataMap2D map, int regionX, int regionZ, float ratio, Func<int, int, int> write)
+    {
+        int chunkX = regionX * this.chunksInRegion, chunkZ = regionZ * this.chunksInRegion;
+        object manager = this.newManager.Invoke(this.mapArguments);
+        IntDataMap2D heights = (IntDataMap2D)Need(this.regionHeights.Invoke(manager, [ChunksApart, map, chunkX, chunkZ, this.chunksInRegion, ratio]), "generateRegionMap");
+        for (int i = 0; i < map.Data.Length; i++)
+            map.Data[i] = write(map.Data[i], heights.Data[i]);
     }
 
     public void Dispose() => this.chunk.Dispose();

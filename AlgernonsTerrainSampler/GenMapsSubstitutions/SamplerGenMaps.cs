@@ -137,7 +137,14 @@ public sealed class SamplerGenMaps : ModSystem
 
     internal IntDataMap2D ClimateMap(RegionMapCoordinate region, int regionSize) => Mapping.ThreadSafeRegionCache.GetRegionMap(
         region, regionSize, 2, TerraGenConfig.climateMapScale, this.ClimateGen, "climate", this.ClimateLock,
-        map => this.forced?.Climate(map, region.X, region.Z, regionSize));
+        map =>
+        {
+            this.forced?.Climate(map, region.X, region.Z, regionSize);
+            this.Alpine?.Climate(map, region.X, region.Z);
+        });
+
+    /// <summary>The Alpine Story mod's land, whose climate is over the game's; null without it.</summary>
+    internal AlpineTerrain? Alpine { get; set; }
 
     internal IntDataMap2D UnforcedClimateMap(RegionMapCoordinate region, int regionSize) => Mapping.ThreadSafeRegionCache.GetRegionMap(
         region, regionSize, 2, TerraGenConfig.climateMapScale, this.ClimateGen, "climate before forcing", this.ClimateLock);

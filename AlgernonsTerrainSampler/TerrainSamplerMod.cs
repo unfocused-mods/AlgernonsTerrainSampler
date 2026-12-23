@@ -230,6 +230,9 @@ public class TerrainSamplerMod : ModSystem
 
     private TerrainColumnSample WithRock(TerrainColumnSample sample, WorldMapCoordinate worldCoordinate, bool rethrow)
     {
+        if (this.GenTerra?.Alpine != null)
+            return sample with { TopRock = AlpineTerrain.Rock };
+
         RockStrataSampler rocks = this.Rocks;
         if (rocks == null)
             return sample;

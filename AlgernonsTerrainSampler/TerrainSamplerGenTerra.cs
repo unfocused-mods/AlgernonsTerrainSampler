@@ -112,6 +112,8 @@ public class TerrainSamplerGenTerra : ModStdWorldGen
         this.Rivers = RiverTerrain.TryCreate(this.api, this.Landforms);
         this.Alpine?.Dispose();
         this.Alpine = AlpineTerrain.TryCreate(this.api);
+        if (this.Maps != null)
+            this.Maps.Alpine = this.Alpine;
         GenBlockLayers blockLayers = this.api.ModLoader.GetModSystem<GenBlockLayers>();
         SimplexNoise BlockLayersNoise(int seedOffset) => new([14.0, 9.0, 6.0, 3.0], [0.01, 0.02, 0.04, 0.08], this.api.World.SeaLevel + 20980 + seedOffset);
         this.ClimateDistortX = blockLayers?.distort2dx ?? BlockLayersNoise(0);
@@ -388,8 +390,10 @@ public class TerrainSamplerGenTerra : ModStdWorldGen
             maps.UpheavalMap(regionCoordinate, this.RegionSize),
             maps.OceanMap(regionCoordinate, this.RegionSize),
             maps.LandformMap(regionCoordinate, this.RegionSize),
-            this.GetOrCreateClimateDerivedMap(this.forestMapByRegion, regionCoordinate, unforcedClimate, maps.ForestGen, TerraGenConfig.forestMapScale),
-            this.GetOrCreateClimateDerivedMap(this.shrubMapByRegion, regionCoordinate, unforcedClimate, maps.ShrubGen, TerraGenConfig.shrubMapScale));
+            this.GetOrCreateClimateDerivedMap(this.forestMapByRegion, regionCoordinate, unforcedClimate, maps.ForestGen, TerraGenConfig.forestMapScale,
+                map => this.Alpine?.Forest(map, regionCoordinate.X, regionCoordinate.Z)),
+            this.GetOrCreateClimateDerivedMap(this.shrubMapByRegion, regionCoordinate, unforcedClimate, maps.ShrubGen, TerraGenConfig.shrubMapScale,
+                map => this.Alpine?.Shrubs(map, regionCoordinate.X, regionCoordinate.Z)));
     }
 
     private IntDataMap2D GetOrCreateClimateDerivedMap(
@@ -397,7 +401,8 @@ public class TerrainSamplerGenTerra : ModStdWorldGen
         RegionMapCoordinate regionCoordinate,
         IntDataMap2D climateMap,
         MapLayerBase generator,
-        int scale)
+        int scale,
+        System.Action<IntDataMap2D> finish)
     {
         return cache.GetOrAdd(regionCoordinate.X, regionCoordinate.Z, () =>
         {
@@ -412,6 +417,7 @@ public class TerrainSamplerGenTerra : ModStdWorldGen
                 outputMap.Data = generator.GenLayer(regionCoordinate.X * size, regionCoordinate.Z * size, size + 1, size + 1);
             }
 
+            finish(outputMap);
             return outputMap;
         });
     }
