@@ -211,9 +211,9 @@ line "terrain tile service ready". It is for measuring one build both ways.
 
 **What to read.** Once a client that had 200 tiles or more waits for nothing, the server logs one line: how many, in how
 long, how many a second, whether within the process, the window, in how many ticks none was ready though one could have
-been sent, and what the service cost the server's main thread a tick, on average and at most. Many ticks with none ready
-mean that the disk or the sampling is the limit, few that the client or its connection is. `/terrainsampler tiles` has the
-ticks as well.
+been sent, and what the service cost the server's main thread in a tick with tiles in hand, on average and at most. Many
+ticks with none ready mean that the disk or the sampling is the limit, few that the client or its connection is.
+`/terrainsampler tiles` has the ticks as well.
 
 **Measured** offline on 2026-12-25 (Ryzen 7 5800X3D, other builds running): both halves on threads of their own at the game's
 33 ms and 17 ms, 1,296 real step-2 tiles from a world's disk cache (26 KiB each), and VSPT's own code gathering and building

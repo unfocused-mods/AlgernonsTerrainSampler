@@ -333,6 +333,10 @@ public class TileHandoverTests(TilesOnDisk tiles) : IClassFixture<TilesOnDisk>
     public void A_fill_is_summed_up_in_the_log_once()
     {
         using Simulation server = new(tiles);
+        for (int idle = 0; idle < 100; idle++)
+            server.Tick();
+
+        Assert.Contains("0.00 ms a tick on the server's main thread, 0.0 at most", server.Sender.RunCost!()); // Nothing in hand yet.
         _ = server.Join("p", tiles.Keys, null);
         _ = server.Join("q", tiles.Keys[..20], null);
         server.RunUntilDone();

@@ -67,6 +67,7 @@ internal sealed class TerrainTileHandover
     public void Run(TerrainTileService? service, double processCpuPercent, long now, Action<TerrainTileService>? follow = null)
     {
         long start = Stopwatch.GetTimestamp();
+        long inHand = this.sender.TilesSent + this.sender.TicksWithoutATile;
         long interval = this.lastRun == long.MinValue ? 0 : now - this.lastRun;
         this.lastRun = now;
         service?.UpdateLoad(processCpuPercent, interval);
@@ -91,13 +92,17 @@ internal sealed class TerrainTileHandover
             service?.Plan();
         }
 
+        // Only a run with tiles in hand counts towards what they cost, or a server's idle hours would hide it.
+        if (this.sender.TilesSent + this.sender.TicksWithoutATile == inHand)
+            return;
+
         long took = Stopwatch.GetTimestamp() - start;
         this.runs++;
         this.runTicks += took;
         this.longestTicks = Math.Max(this.longestTicks, took);
     }
 
-    // What the runs have cost the server's main thread since this was last asked.
+    // What the runs with tiles in hand have cost the server's main thread since this was last asked.
     private string TakeCost()
     {
         double perMillisecond = Stopwatch.Frequency / 1000.0;
