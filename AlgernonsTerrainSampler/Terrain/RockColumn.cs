@@ -40,6 +40,23 @@ public static class RockColumn
     public static int TopStratum(int height, int seaLevel, ReadOnlySpan<RockStratumShape> strata, Func<int, float> thickness, ReadOnlySpan<float> groupMax, float distort)
     {
         ArgumentNullException.ThrowIfNull(thickness);
+        return TopStratum(height, seaLevel, strata, new Asked(thickness), groupMax, distort);
+    }
+
+    /// <summary>A stratum's thickness at one column, for a caller that must not make anything for each column.</summary>
+    internal interface IThickness
+    {
+        float Of(int stratum);
+    }
+
+    private readonly struct Asked(Func<int, float> thickness) : IThickness
+    {
+        public float Of(int stratum) => thickness(stratum);
+    }
+
+    internal static int TopStratum<T>(int height, int seaLevel, ReadOnlySpan<RockStratumShape> strata, T thickness, ReadOnlySpan<float> groupMax, float distort)
+        where T : struct, IThickness
+    {
         Span<int> used = stackalloc int[4];
         int bottom = 1;
         int top = height;
@@ -58,7 +75,7 @@ public static class RockColumn
                 RockStratumShape stratum = strata[index];
                 group = stratum.Group;
                 topDown = stratum.TopDown;
-                remaining = Math.Min((groupMax[group] * distort) - used[group], thickness(index));
+                remaining = Math.Min((groupMax[group] * distort) - used[group], thickness.Of(index));
                 if (stratum.Sedimentary)
                     remaining -= Math.Max(0, top - seaLevel) * 0.5f;
 

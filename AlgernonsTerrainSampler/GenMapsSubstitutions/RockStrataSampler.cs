@@ -251,22 +251,39 @@ public sealed class RockStrataSampler
 
         int strataCount = Math.Min(this.shapes.Length, region.Strata.Length);
 
-        float Thickness(int index)
-        {
-            IntDataMap2D map = region.Strata[index];
-            float scale = (float)map.InnerSize / this.regionChunkSize;
-            float x = Math.Max((rdx * scale) + (scale * (lx + distortX) / Mapping.CHUNK_SIZE), -1.499f);
-            float z = Math.Max((rdz * scale) + (scale * (lz + distortZ) / Mapping.CHUNK_SIZE), -1.499f);
-            return map.GetIntLerpedCorrectly(x, z);
-        }
-
-        int top = RockColumn.TopStratum(height, this.seaLevel, this.shapes.AsSpan(0, strataCount), Thickness, groupMax, distort);
+        ColumnThickness thickness = new(region.Strata, this.regionChunkSize, rdx, rdz, lx + distortX, lz + distortZ);
+        int top = RockColumn.TopStratum(height, this.seaLevel, this.shapes.AsSpan(0, strataCount), thickness, groupMax, distort);
         return top < 0 ? this.defaultCode : this.codes[top];
     }
+
+    private readonly struct ColumnThickness(IntDataMap2D[] strata, int regionChunkSize, int chunkX, int chunkZ, float x, float z) : RockColumn.IThickness
+    {
+        public float Of(int stratum)
+        {
+            IntDataMap2D map = strata[stratum];
+            float scale = (float)map.InnerSize / regionChunkSize;
+            return map.GetIntLerpedCorrectly(
+                Math.Max((chunkX * scale) + (scale * x / Mapping.CHUNK_SIZE), -1.499f),
+                Math.Max((chunkZ * scale) + (scale * z / Mapping.CHUNK_SIZE), -1.499f));
+        }
+    }
+
+    // The region a thread asked for last: looking one up makes a key each time, and a row of columns stays in one a while.
+    [ThreadStatic] private static (RockStrataSampler Of, long Key, RegionRock Rock) lastRegion;
 
     private RegionRock Region(int regionX, int regionZ)
     {
         long key = ((long)regionX << 32) | (uint)regionZ;
+        if (lastRegion.Key == key && lastRegion.Of == this)
+            return lastRegion.Rock;
+
+        RegionRock found = this.FindRegion(regionX, regionZ, key);
+        lastRegion = (this, key, found);
+        return found;
+    }
+
+    private RegionRock FindRegion(int regionX, int regionZ, long key)
+    {
         if (this.regions.TryGetValue(key, out RegionRock? known) && known != null)
             return known;
 

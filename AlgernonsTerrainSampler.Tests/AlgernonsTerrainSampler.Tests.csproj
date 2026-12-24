@@ -26,6 +26,13 @@
     <Reference Include="protobuf-net">
       <HintPath>$(GameDirectory)/Lib/protobuf-net.dll</HintPath>
     </Reference>
+    <!-- For the landform weights, which are held against the game's own. -->
+    <Reference Include="VSEssentials">
+      <HintPath>$(GameDirectory)/Mods/VSEssentials.dll</HintPath>
+    </Reference>
+    <Reference Include="0Harmony">
+      <HintPath>$(GameDirectory)/Lib/0Harmony.dll</HintPath>
+    </Reference>
     <!-- For the interfaces a stand-in column answers. -->
     <Reference Include="VintagestoryAPI">
       <HintPath>$(GameDirectory)/VintagestoryAPI.dll</HintPath>

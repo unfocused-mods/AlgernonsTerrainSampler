@@ -14,15 +14,32 @@ namespace AlgernonsTerrainSampler.Terrain;
 
 public static class TerrainGenerationLib
 {
-    private static ThreadLocal<Dictionary<(int chunkX, int chunkZ, bool includeClimate), TerrainGenerationContext>> contextCache = new(() => []);
+    // What a thread has at hand of the chunks and regions it samples. A new world generator makes all of it out of date,
+    // while other threads may be sampling: each drops its own when it next asks (Outdate).
+    private sealed class AtHand(int made)
+    {
+        public readonly int Made = made;
+        public readonly Dictionary<(int ChunkX, int ChunkZ, bool IncludeClimate), TerrainGenerationContext> Chunks = [];
+        public readonly Dictionary<(int X, int Z), RegionAtHand> Regions = [];
+    }
+
+    /// <summary>A map region's maps, found once for all of its chunks a thread samples: finding one makes a key and more each time.</summary>
+    internal sealed class RegionAtHand
+    {
+        public IntDataMap2D Landforms, Upheaval, Ocean, Climate, Forest, Shrub;
+        public LerpedWeightedIndex2DMap LandLerpMap;
+    }
+
+    [ThreadStatic] private static AtHand atHand;
+    private static int generation;
 
     private const int MaxContextCacheSize = 256;
 
-    public static void DisposeContextCache()
-    {
-        contextCache?.Dispose();
-        contextCache = new(() => []);
-    }
+    // A tile's row crosses 17 regions at most, at the coarsest step.
+    private const int MaxRegionsAtHand = 48;
+
+    /// <summary>Has every thread drop the chunks and regions it has at hand before it samples again.</summary>
+    public static void Outdate() => Interlocked.Increment(ref generation);
 
     public const double terrainDistortionMultiplier = 4.0;
     public const double terrainDistortionThreshold = 40.0;
@@ -126,7 +143,7 @@ public static class TerrainGenerationLib
     public static double SumLandformThresholdAt(
         int distortedPosYBase,
         float distortedPosYSlide,
-        WeightedIndex[] columnWeightedIndices,
+        ReadOnlySpan<WeightedIndex> columnWeightedIndices,
         LandformsWorldProperty worldLandforms)
     {
         double threshold = 0;
@@ -214,9 +231,10 @@ public static class TerrainGenerationLib
 
         float chunkPixelBlockStep = context.ChunkPixelSize * context.ChunkBlockDelta;
 
-        WeightedIndex[] columnWeightedIndices = context.LandLerpMap[
+        ReadOnlySpan<WeightedIndex> columnWeightedIndices = LandformWeights.At(
+            context.LandLerpMap,
             context.RegionMapChunkStartCoordinate.X + (blockColumnInChunkCoordinate.X * chunkPixelBlockStep),
-            context.RegionMapChunkStartCoordinate.Z + (blockColumnInChunkCoordinate.Z * chunkPixelBlockStep)];
+            context.RegionMapChunkStartCoordinate.Z + (blockColumnInChunkCoordinate.Z * chunkPixelBlockStep));
 
         for (int posY = 1; posY < mapSizeY - 1; posY++)
         {
@@ -319,6 +337,8 @@ public static class TerrainGenerationLib
         public LerpedWeightedIndex2DMap LandLerpMap;
         public TerrainOctaves TerrainOctaves;
 
+        internal RegionAtHand Region;
+
         /// <summary>The rivers near the chunk, or null in a world without a river mod.</summary>
         public RiverTerrain.Chunk Rivers;
     }
@@ -331,7 +351,11 @@ public static class TerrainGenerationLib
         SmallChunkMapCoordinate currentChunkCoordinate,
         bool includeClimate = false)
     {
-        Dictionary<(int chunkX, int chunkZ, bool includeClimate), TerrainGenerationContext> cache = contextCache.Value;
+        int now = Volatile.Read(ref generation);
+        if (atHand == null || atHand.Made != now)
+            atHand = new AtHand(now);
+
+        Dictionary<(int ChunkX, int ChunkZ, bool IncludeClimate), TerrainGenerationContext> cache = atHand.Chunks;
         (int X, int Z, bool includeClimate) cacheKey = (currentChunkCoordinate.X, currentChunkCoordinate.Z, includeClimate);
 
         if (cache.TryGetValue(cacheKey, out TerrainGenerationContext cachedContext))
@@ -346,17 +370,29 @@ public static class TerrainGenerationLib
 
         RegionMapCorners CornersOf(IntDataMap2D regionMap) => new(regionMap, regionChunkSize, chunkInRegionCoordinate);
 
-        IntDataMap2D regionLandformsMap = maps.LandformMap(regionCoordinate, regionSize);
-        RegionMapCorners upheavalMapCorners = CornersOf(maps.UpheavalMap(regionCoordinate, regionSize));
-        RegionMapCorners oceanMapCorners = CornersOf(maps.OceanMap(regionCoordinate, regionSize));
-        IntDataMap2D climateMap = includeClimate ? maps.ClimateMap(regionCoordinate, regionSize) : null;
+        Dictionary<(int X, int Z), RegionAtHand> regions = atHand.Regions;
+        if (!regions.TryGetValue((regionCoordinate.X, regionCoordinate.Z), out RegionAtHand region))
+        {
+            IntDataMap2D landforms = maps.LandformMap(regionCoordinate, regionSize);
+            region = new RegionAtHand
+            {
+                Landforms = landforms,
+                Upheaval = maps.UpheavalMap(regionCoordinate, regionSize),
+                Ocean = maps.OceanMap(regionCoordinate, regionSize),
+                LandLerpMap = GetOrLoadLerpedLandformMap(landforms, regionCoordinate.X, regionCoordinate.Z, genTerra.LandformMapByRegion)
+            };
+            if (regions.Count >= MaxRegionsAtHand)
+                regions.Clear();
+            regions[(regionCoordinate.X, regionCoordinate.Z)] = region;
+        }
+
+        IntDataMap2D regionLandformsMap = region.Landforms;
+        RegionMapCorners upheavalMapCorners = CornersOf(region.Upheaval);
+        RegionMapCorners oceanMapCorners = CornersOf(region.Ocean);
+        IntDataMap2D climateMap = includeClimate ? region.Climate ??= maps.ClimateMap(regionCoordinate, regionSize) : null;
         RegionMapCorners climateMapCorners = CornersOf(climateMap);
 
-        LerpedWeightedIndex2DMap landLerpMap = GetOrLoadLerpedLandformMap(
-            regionLandformsMap,
-            regionCoordinate.X,
-            regionCoordinate.Z,
-            genTerra.LandformMapByRegion);
+        LerpedWeightedIndex2DMap landLerpMap = region.LandLerpMap;
 
         float chunkPixelSize = regionLandformsMap.InnerSize / regionChunkSize;
         float chunkBlockDelta = 1.0f / CHUNK_SIZE;
@@ -378,6 +414,7 @@ public static class TerrainGenerationLib
             ChunkInRegion = chunkInRegionCoordinate,
             LandLerpMap = landLerpMap,
             TerrainOctaves = terrainOctaves,
+            Region = region,
             Rivers = genTerra.Rivers?.ForChunk(currentChunkCoordinate.X, currentChunkCoordinate.Z)
         };
 

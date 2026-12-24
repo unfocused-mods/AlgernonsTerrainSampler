@@ -102,6 +102,7 @@ public class TerrainSamplerGenTerra : ModStdWorldGen
         this.LandformMapByRegion.Clear();
         this.forestMapByRegion.Clear();
         this.shrubMapByRegion.Clear();
+        Outdate();
 
         // Every world loads its own: landform thresholds depend on the world height, and mods can patch the asset.
         GenMapsSubstitutions.NoiseLandforms.LoadLandforms(this.api, reload: true);
@@ -359,7 +360,7 @@ public class TerrainSamplerGenTerra : ModStdWorldGen
         int climateColor = SampleClimateColor(
             blockColumnInChunkCoordinate, context, CHUNK_SIZE, worldCoordinate, this.ClimateDistortX, this.ClimateDistortZ);
 
-        this.SampleForestAndShrubDensity(currentChunkCoordinate, blockColumnInChunkCoordinate, out float forestDensity, out float shrubDensity);
+        this.SampleForestAndShrubDensity(context, currentChunkCoordinate, blockColumnInChunkCoordinate, out float forestDensity, out float shrubDensity);
 
         return new TerrainColumnSample
         {
@@ -373,6 +374,7 @@ public class TerrainSamplerGenTerra : ModStdWorldGen
     }
 
     private void SampleForestAndShrubDensity(
+        TerrainGenerationContext context,
         SmallChunkMapCoordinate chunkCoordinate,
         BlockInChunkMapCoordinate blockColumnInChunkCoordinate,
         out float forestDensity,
@@ -386,11 +388,16 @@ public class TerrainSamplerGenTerra : ModStdWorldGen
             return;
 
         ChunkInRegionMapCoordinate chunkInRegionCoordinate = chunkCoordinate.ToChunkInRegion(this.RegionChunkSize);
-        RegionMapCoordinate regionCoordinate = chunkCoordinate.ToRegion(this.RegionChunkSize);
-        RegionMaps regionMaps = this.MapsOfRegion(regionCoordinate, maps);
+        RegionAtHand region = context.Region;
+        if (region.Shrub == null)
+        {
+            RegionMaps regionMaps = this.MapsOfRegion(chunkCoordinate.ToRegion(this.RegionChunkSize), maps);
+            region.Forest = regionMaps.Forest;
+            region.Shrub = regionMaps.Shrub;
+        }
 
-        forestDensity = SampleDensityMap(regionMaps.Forest, chunkInRegionCoordinate, blockColumnInChunkCoordinate);
-        shrubDensity = SampleDensityMap(regionMaps.Shrub, chunkInRegionCoordinate, blockColumnInChunkCoordinate);
+        forestDensity = SampleDensityMap(region.Forest, chunkInRegionCoordinate, blockColumnInChunkCoordinate);
+        shrubDensity = SampleDensityMap(region.Shrub, chunkInRegionCoordinate, blockColumnInChunkCoordinate);
     }
 
     /// <summary>A map region's maps as the sampler makes them, padded as vanilla's <c>GenMaps.OnMapRegionGen</c> pads its own.</summary>

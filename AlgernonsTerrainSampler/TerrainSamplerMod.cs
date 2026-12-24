@@ -27,7 +27,7 @@ public class TerrainSamplerMod : ModSystem
     public bool WatershedsOnAnyThread { get; private set; }
 
     /// <summary>Whether Watersheds' detailed column sampler was found and is still in use.</summary>
-    public bool WatershedsDetailedSampling => this.WatershedsLoaded && this.watershedsSampleColumnMethod != null && this.watershedsSampler != null;
+    public bool WatershedsDetailedSampling => this.WatershedsLoaded && this.watershedsColumn != null;
 
     // What the sampler delegated to when the world started. The strict path refuses to answer once either has turned
     // itself off after an error, so a tile cache never mixes Watersheds' heights with the sampler's own.
@@ -40,11 +40,12 @@ public class TerrainSamplerMod : ModSystem
 
     // Top rock failures logged so far: the first with its stack trace, then a count now and then, never one per sample.
     private int rockFailures;
-    private MethodInfo watershedsGetHeightMethod;
-    private MethodInfo watershedsSampleColumnMethod;
-    private object watershedsGenTerraInstance;
-    private System.Func<object, int> watershedsErodedHeight;
-    private WatershedsSamplerCompatability watershedsSampler;
+
+    // Watersheds' own answers for a column: its height without its streams, with the erosion where this version has it, and
+    // everything else a sample holds.
+    private System.Func<int, int, int> watershedsHeight;
+    private System.Func<int, int, int> watershedsErodedHeight;
+    private System.Func<int, int, TerrainColumnSample> watershedsColumn;
     private WatershedsRivers watershedsRivers;
 
     public override bool ShouldLoad(EnumAppSide side) => side == EnumAppSide.Server;
@@ -141,6 +142,8 @@ public class TerrainSamplerMod : ModSystem
             this.serverAPI.Logger.Warning("AlgernonsTerrainSampler: this version of Watersheds has map generators the sampler does not know, so it is sampled on the main thread, slowly.");
         }
 
+        if (Terrain.LandformWeights.Settle() && this.WatershedsLoaded)
+            Terrain.LandformWeights.AnswerForTheGame();
         this.genMaps.Settle();
         if (this.genMaps.IsReady)
             this.serverAPI.Logger.Notification("AlgernonsTerrainSampler: {0}", this.genMaps.Describe());
@@ -160,15 +163,11 @@ public class TerrainSamplerMod : ModSystem
         if (this.GenTerra == null)
             return TerraGenConfig.seaLevel;
 
-        if (this.WatershedsLoaded && this.watershedsGetHeightMethod != null && this.watershedsGenTerraInstance != null)
+        if (this.WatershedsLoaded && (this.watershedsErodedHeight ?? this.watershedsHeight) is { } sampleHeight)
         {
             try
             {
-                Type watershedsCoordinateType = this.watershedsGetHeightMethod.GetParameters()[0].ParameterType;
-                object watershedsCoordinate = Activator.CreateInstance(watershedsCoordinateType, worldCoordinate.X, worldCoordinate.Z);
-                object result = WatershedsSeaFloor.Without(() => this.watershedsErodedHeight?.Invoke(watershedsCoordinate)
-                    ?? this.watershedsGetHeightMethod.Invoke(this.watershedsGenTerraInstance, [watershedsCoordinate]));
-                return this.FinishWatersheds(worldCoordinate, (int)result);
+                return this.FinishWatersheds(worldCoordinate, WatershedsSeaFloor.Without(sampleHeight, worldCoordinate.X, worldCoordinate.Z));
             }
             catch (Exception ex)
             {
@@ -301,27 +300,21 @@ public class TerrainSamplerMod : ModSystem
         sample = default;
 
         // Each read once: another thread's failure may take them away meanwhile.
-        MethodInfo method = this.watershedsSampleColumnMethod;
-        object instance = this.watershedsGenTerraInstance;
-        WatershedsSamplerCompatability sampler = this.watershedsSampler;
-        System.Func<object, int> erodedHeight = this.watershedsErodedHeight;
-        if (!this.WatershedsLoaded || method == null || instance == null || sampler == null)
+        System.Func<int, int, TerrainColumnSample> column = this.watershedsColumn;
+        System.Func<int, int, int> erodedHeight = this.watershedsErodedHeight;
+        if (!this.WatershedsLoaded || column == null)
             return false;
 
         try
         {
-            Type watershedsCoordinateType = method.GetParameters()[0].ParameterType;
-            object watershedsCoordinate = Activator.CreateInstance(watershedsCoordinateType, worldCoordinate.X, worldCoordinate.Z);
-            object sampleResult = WatershedsSeaFloor.Without(() => method.Invoke(instance, [watershedsCoordinate]));
-            sample = sampler.ReadSample(sampleResult);
-            int height = erodedHeight == null ? sample.Height : WatershedsSeaFloor.Without(() => erodedHeight(watershedsCoordinate));
+            sample = WatershedsSeaFloor.Without(column, worldCoordinate.X, worldCoordinate.Z);
+            int height = erodedHeight == null ? sample.Height : WatershedsSeaFloor.Without(erodedHeight, worldCoordinate.X, worldCoordinate.Z);
             sample = sample with { Height = this.FinishWatersheds(worldCoordinate, height) };
             return true;
         }
         catch (Exception ex) when (!rethrow)
         {
-            this.watershedsSampleColumnMethod = null;
-            this.watershedsSampler = null;
+            this.watershedsColumn = null;
 
             this.serverAPI.Logger.Warning(
                 "AlgernonsTerrainSampler: Watersheds' detailed sampler threw an exception. Falling back to just the height sampler. " +
@@ -333,18 +326,13 @@ public class TerrainSamplerMod : ModSystem
 
     private int? SampleWatershedsHeight(WorldMapCoordinate worldCoordinate, bool rethrow)
     {
-        MethodInfo method = this.watershedsGetHeightMethod;
-        object instance = this.watershedsGenTerraInstance;
-        System.Func<object, int> erodedHeight = this.watershedsErodedHeight;
-        if (!this.WatershedsLoaded || method == null || instance == null)
+        System.Func<int, int, int> height = this.watershedsErodedHeight ?? this.watershedsHeight;
+        if (!this.WatershedsLoaded || height == null)
             return null;
 
         try
         {
-            Type watershedsCoordinateType = method.GetParameters()[0].ParameterType;
-            object watershedsCoordinate = Activator.CreateInstance(watershedsCoordinateType, worldCoordinate.X, worldCoordinate.Z);
-            object result = WatershedsSeaFloor.Without(() => erodedHeight?.Invoke(watershedsCoordinate) ?? method.Invoke(instance, [watershedsCoordinate]));
-            return this.FinishWatersheds(worldCoordinate, (int)result);
+            return this.FinishWatersheds(worldCoordinate, WatershedsSeaFloor.Without(height, worldCoordinate.X, worldCoordinate.Z));
         }
         catch (Exception ex) when (!rethrow)
         {
@@ -369,30 +357,29 @@ public class TerrainSamplerMod : ModSystem
         try
         {
             Type type = AppDomain.CurrentDomain.GetAssemblies().Select(a => a.GetType(typeName)).FirstOrDefault(t => t != null);
-            this.watershedsGetHeightMethod = type?.GetMethod(heightMethodName, BindingFlags.Public | BindingFlags.Instance);
-            this.watershedsSampleColumnMethod = type?.GetMethod(sampleMethodName, BindingFlags.Public | BindingFlags.Instance);
-            this.watershedsGenTerraInstance = type == null ? null : this.serverAPI.ModLoader.Systems.FirstOrDefault(s => s.GetType() == type);
+            MethodInfo heightMethod = type?.GetMethod(heightMethodName, BindingFlags.Public | BindingFlags.Instance);
+            MethodInfo columnMethod = type?.GetMethod(sampleMethodName, BindingFlags.Public | BindingFlags.Instance);
+            object genTerra = type == null ? null : this.serverAPI.ModLoader.Systems.FirstOrDefault(s => s.GetType() == type);
 
             if (type == null)
             {
                 failure = $"type '{typeName}' not found";
             }
-            else if (this.watershedsGetHeightMethod == null)
+            else if (heightMethod == null)
             {
                 failure = $"method '{heightMethodName}' missing";
             }
-            else if (this.watershedsGenTerraInstance == null)
+            else if (genTerra == null)
             {
                 failure = "no watershedsGenTerraInstance";
             }
             else
             {
-                if (this.watershedsSampleColumnMethod != null)
-                    this.watershedsSampler = WatershedsSamplerCompatability.Setup(this.watershedsSampleColumnMethod.ReturnType);
-
+                this.watershedsHeight = WatershedsCalls.Height(genTerra, heightMethod);
+                this.watershedsColumn = columnMethod == null ? null : WatershedsCalls.Column(genTerra, columnMethod);
                 this.WatershedsLoaded = true;
                 this.WatershedsOnAnyThread = WatershedsThreads.Safe(type.Assembly);
-                this.watershedsErodedHeight = WatershedsSeaFloor.ErodedHeight(this.watershedsGenTerraInstance);
+                this.watershedsErodedHeight = WatershedsSeaFloor.ErodedHeight(genTerra);
                 try
                 {
                     this.WatershedsOnAnyThread &= WatershedsThreads.GuardForests(type.Assembly);
@@ -456,11 +443,9 @@ public class TerrainSamplerMod : ModSystem
         this.serverAPI = null;
         this.GenTerra = null;
         this.genMaps = null;
-        this.watershedsGetHeightMethod = null;
-        this.watershedsSampleColumnMethod = null;
-        this.watershedsGenTerraInstance = null;
+        this.watershedsHeight = null;
         this.watershedsErodedHeight = null;
-        this.watershedsSampler = null;
+        this.watershedsColumn = null;
         this.WatershedsLoaded = false;
         this.WatershedsOnAnyThread = false;
         this.watershedsRivers?.Dispose();
@@ -468,8 +453,9 @@ public class TerrainSamplerMod : ModSystem
         WatershedsSeaFloor.Remove();
         WatershedsSlopeSeed.Remove();
         WatershedsThreads.Remove();
+        Terrain.LandformWeights.Remove();
         Mapping.ThreadSafeRegionCache.Dispose();
-        Terrain.TerrainGenerationLib.DisposeContextCache();
+        Terrain.TerrainGenerationLib.Outdate();
         base.Dispose();
     }
 }

@@ -231,6 +231,7 @@ public sealed class SamplerGenMaps : ModSystem
         }
 
         this.current = set;
+        Terrain.TerrainGenerationLib.Outdate();
 
         RockStrataSampler? rocks;
         string reason;
@@ -275,6 +276,7 @@ public sealed class SamplerGenMaps : ModSystem
         }
 
         this.current = this.Choose(api, set.GameMaps, set.Own, log: true);
+        Terrain.TerrainGenerationLib.Outdate();
     }
 
     // GenMaps.initWorldGen, for the layers the sampler reads. A copy that cannot be made (a mod's change to vanilla's

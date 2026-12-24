@@ -171,6 +171,12 @@ refused. On a world type the sampler does not know (superflat), the service says
   A version without those parts is sampled on the main thread, a few milliseconds a tick, which comes to about ten tiles
   a minute; `VS_RTX_WATERSHEDS_MAIN_THREAD=1` in the environment asks for that, to compare. Encoding and writing run on a
   worker either way.
+- A column makes next to nothing for the garbage collector, since 2.0.0-dev.6: 20 to 60 bytes against 2,400 to 5,500, or
+  some 40 to 90 MB a tile, which four workers turned into more than 100 MB a second beside a running game. A thread keeps
+  the regions and chunks it is sampling at hand and adds the landforms' weights up in buffers of its own
+  (`LandformWeights`, the game's sums to the bit). Watersheds asks the game for those weights itself, four times a chunk, so
+  with it the game's method answers from the same sums. What is left there is its own: about 1,300 bytes a column the first
+  time and 450 after, and 10 to 16 KB at the coarsest step, where every column is in a chunk of its own (20 to 28 before).
 
 ## The channel
 
