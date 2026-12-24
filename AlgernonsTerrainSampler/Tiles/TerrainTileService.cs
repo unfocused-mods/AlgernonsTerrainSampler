@@ -82,6 +82,10 @@ internal sealed class TerrainTileService : IDisposable
     /// <summary>How often a broken sampler is checked again, and how often repeated failures are summed up in the log.</summary>
     public const long RetryMilliseconds = 60000;
 
+    // Sampling on the main thread, where it must be done there, takes its few milliseconds this often at most, however often
+    // the service ticks: on every second tick of a server at its usual 33 ms.
+    private const long MainThreadSliceMilliseconds = 50;
+
     // Distinct failures whose message is kept apart; past that, failures are told apart by their type alone.
     private const int MaxFailureKinds = 32;
 
@@ -113,6 +117,7 @@ internal sealed class TerrainTileService : IDisposable
     private readonly ConcurrentQueue<(TerrainTileKey Key, byte[]? Data)> reads = new();
     private readonly ConcurrentQueue<TerrainTileJob> finished = new();
     private readonly TerrainTileWorkers workers;
+    private readonly List<(int Priority, Entry Entry)> urgent = [];
     private TerrainTileJob? mainThreadJob;
     private int running;
     private int ownerCursor;
@@ -120,6 +125,7 @@ internal sealed class TerrainTileService : IDisposable
     private long memoryBytes;
     private long serial;
     private long nextOwnerCheck;
+    private long nextMainThreadSlice;
     private volatile int throttle;
     private bool disposed;
 
@@ -333,7 +339,18 @@ internal sealed class TerrainTileService : IDisposable
     public void UpdateLoad(double processCpuPercent, long tickIntervalMilliseconds)
         => this.throttle = processCpuPercent >= 75 ? 20 : tickIntervalMilliseconds > 100 ? 10 : 0;
 
+    /// <summary>Both halves of a tick at once, for a caller that sends nothing between them.</summary>
     public void Tick()
+    {
+        this.Collect();
+        this.Plan();
+    }
+
+    /// <summary>
+    /// The first half of a tick: what has been read and made goes to the owners with room, and those that may no longer
+    /// have their tiles lose them. Whoever sends the tiles does so next.
+    /// </summary>
+    public void Collect()
     {
         if (this.disposed)
             return;
@@ -359,10 +376,13 @@ internal sealed class TerrainTileService : IDisposable
         while (this.finished.TryDequeue(out TerrainTileJob? job))
             this.Finish(job);
 
-        if (this.mainThreadJob != null)
-            this.AdvanceMainThreadJob();
-
         long now = this.clock();
+        if (this.mainThreadJob != null && now >= this.nextMainThreadSlice)
+        {
+            this.nextMainThreadSlice = now + MainThreadSliceMilliseconds;
+            this.AdvanceMainThreadJob();
+        }
+
         if (now >= this.nextOwnerCheck)
         {
             this.nextOwnerCheck = now + 2000;
@@ -374,9 +394,19 @@ internal sealed class TerrainTileService : IDisposable
             this.nextFailureSummary = now + RetryMilliseconds;
             this.SumUpFailures();
         }
+    }
+
+    /// <summary>
+    /// The second half: reads are started, and tiles made, for the room the owners have now, after the sending, so that
+    /// there is something to send in the next tick.
+    /// </summary>
+    public void Plan()
+    {
+        if (this.disposed)
+            return;
 
         this.Feed();
-        this.StartJobs(now);
+        this.StartJobs(this.clock());
         this.Trim();
     }
 
@@ -568,7 +598,7 @@ internal sealed class TerrainTileService : IDisposable
         bool readable = this.DiskReadable;
         bool readsFull = false;
         int count = this.ownerOrder.Count;
-        Dictionary<string, Queue<Entry>> toMake = new(StringComparer.Ordinal);
+        Dictionary<string, Queue<Entry>>? toMake = null;
         for (int i = 0; i < count; i++)
         {
             string owner = this.ownerOrder[(this.feedCursor + i) % count];
@@ -577,8 +607,8 @@ internal sealed class TerrainTileService : IDisposable
             if (room <= 0 || keys.Count == 0)
                 continue;
 
-            Queue<Entry> make = new();
-            foreach (Entry entry in keys.Select(key => this.entries[key]).OrderBy(entry => entry.Wanted[owner]).ToArray())
+            Queue<Entry>? make = null;
+            foreach ((_, Entry entry) in this.MostUrgent(owner, keys, room, readable))
             {
                 if (room <= 0)
                     break;
@@ -602,16 +632,24 @@ internal sealed class TerrainTileService : IDisposable
                 }
                 else if ((entry.Evicted || !readable) && !this.DiskIndexing)
                 {
-                    make.Enqueue(entry); // Dropped from memory and disk, or there is no disk to make it ahead onto.
+                    // Dropped from memory and disk, or there is no disk to make it ahead onto.
+                    make ??= new Queue<Entry>();
+                    make.Enqueue(entry);
                     room--;
                 }
             }
 
-            if (make.Count > 0)
+            if (make != null)
+            {
+                toMake ??= new Dictionary<string, Queue<Entry>>(StringComparer.Ordinal);
                 toMake[owner] = make;
+            }
         }
 
+        this.urgent.Clear();
         this.feedCursor = count > 0 ? (this.feedCursor + 1) % count : 0;
+        if (toMake == null)
+            return;
 
         // One tile to make for each owner in turn, from the owner after the last one a worker was given to.
         int capacity = this.FreeWorkers();
@@ -638,6 +676,43 @@ internal sealed class TerrainTileService : IDisposable
                 capacity--;
             }
         }
+    }
+
+    // The owner's most urgent tiles that Feed can do something for, as many as it has room for, most urgent first and those
+    // alike in the order they were asked for. A client has room for a few of the hundreds it wants, every tick, so those few
+    // are picked out rather than all of them sorted. Good until the next call.
+    private IEnumerable<(int Priority, Entry Entry)> MostUrgent(string owner, HashSet<TerrainTileKey> keys, int room, bool readable)
+    {
+        if (room > TerrainTileProtocol.WindowTiles)
+            return keys.Select(key => (Priority: this.entries[key].Wanted[owner], this.entries[key])).OrderBy(pair => pair.Priority).ToArray();
+
+        List<(int Priority, Entry Entry)> best = this.urgent;
+        best.Clear();
+        foreach (TerrainTileKey key in keys)
+        {
+            Entry entry = this.entries[key];
+            int priority = entry.Wanted[owner];
+            if (best.Count == room && priority >= best[^1].Priority)
+                continue;
+
+            // A tile nobody has made is for StartJobs, and takes no room; while the disk is being indexed, so is every other.
+            if (entry.Data == null && !entry.Reading && !entry.Generating
+                && !(readable && this.disk!.Contains(key)) && ((!entry.Evicted && readable) || this.DiskIndexing))
+            {
+                continue;
+            }
+
+            if (best.Count == room)
+                best.RemoveAt(room - 1);
+
+            int at = best.Count;
+            while (at > 0 && best[at - 1].Priority > priority)
+                at--;
+
+            best.Insert(at, (priority, entry));
+        }
+
+        return best;
     }
 
     private bool TryRead(Entry entry)

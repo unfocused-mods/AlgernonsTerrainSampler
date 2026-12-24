@@ -1,0 +1,306 @@
+using AlgernonsTerrainSampler.Tiles;
+
+namespace AlgernonsTerrainSampler.Tests;
+
+/// <summary>Tiles made already, on disk, as they are when a world is visited again: some 41 KiB each, as real ones are.</summary>
+public sealed class TilesOnDisk : IDisposable
+{
+    private readonly TemporaryFolder folder = new();
+
+    public TilesOnDisk()
+    {
+        using TerrainTileDiskCache disk = this.Open();
+        Random random = new(5);
+        foreach (TerrainTileKey key in this.Keys)
+        {
+            TerrainTile tile = new(key);
+            random.NextBytes(tile.ClimateR);
+            random.NextBytes(tile.ClimateG);
+            random.NextBytes(tile.Rainfall.AsSpan(0, 9000));
+            disk.Store(key, TerrainTileCodec.Encode(tile));
+        }
+    }
+
+    public TerrainTileKey[] Keys { get; } = [.. Enumerable.Range(0, 240).Select(i => new TerrainTileKey(4, 1000 + (i % 15), 1000 + (i / 15)))];
+
+    internal TerrainTileDiskCache Open()
+    {
+        TerrainTileDiskCache disk = new(this.folder.Path, TerrainTileIdentity.Hash(writer => writer.Write("handover")), 64);
+        Wait.Until(() => disk.Ready, () => { }, "the disk index");
+        return disk;
+    }
+
+    public void Dispose() => this.folder.Dispose();
+}
+
+/// <summary>
+/// How fast tiles reach a client, by a clock of the test's own: the server's ticks 33 ms apart, its listener run by the
+/// game's rule, acknowledgements heard after the listener of the tick they arrive in, and the client's frames 17 ms apart.
+/// </summary>
+public class TileHandoverTests(TilesOnDisk tiles) : IClassFixture<TilesOnDisk>
+{
+    private const double TickMilliseconds = 1000 / 30.0;
+    private const double FrameMilliseconds = 1000 / 60.0;
+
+    /// <summary>A connection: what it carries, in megabits a second, and how long there and back.</summary>
+    public sealed record Connection(double Megabits, double RoundTrip)
+    {
+        public double Milliseconds(int bytes) => bytes * 8 / (this.Megabits * 1000);
+    }
+
+    private sealed class Player(string uid, Connection? connection)
+    {
+        public readonly string Uid = uid;
+        public readonly Connection? Connection = connection;
+        public readonly List<TerrainTileKey> Had = [];
+        public readonly Queue<(double Due, TerrainTileReceived Received)> Acknowledgements = new();
+        public double LineFreeAt;
+        public double LongestWait;
+        public int Unacknowledged;
+        public int MostUnacknowledged;
+        public double DoneAt;
+    }
+
+    private sealed class Simulation : IDisposable
+    {
+        public readonly List<Player> Players = [];
+        public readonly List<int> SentByRun = [];
+        public readonly List<string> Log = [];
+        public readonly TerrainTileSender Sender;
+        public readonly TerrainTileService Service;
+        public long BytesSent;
+        public long AllocatedByRuns;
+        private readonly TerrainTileDiskCache disk;
+        private readonly TerrainTileHandover handover;
+        private readonly TerrainTileKey anyKey;
+        private readonly int interval;
+        private readonly double acknowledgeAfter;
+        private double time;
+        private double lastRun = -1000;
+
+        public Simulation(TilesOnDisk tiles, bool old = false, int transferKilobytes = 256, double acknowledgeAfter = 0)
+        {
+            this.disk = tiles.Open();
+            this.anyKey = tiles.Keys[0];
+            this.interval = TerrainTileHandover.Interval(old);
+            this.acknowledgeAfter = acknowledgeAfter;
+            this.Sender = new TerrainTileSender(this.Send, (_, _) => Assert.Fail("a tile was refused"), (_, _) => { }, this.Log.Add, old);
+            this.Service = new TerrainTileService(
+                1024000,
+                1024000,
+                (_, _) => throw new InvalidOperationException("every tile is on disk"),
+                this.disk,
+                new TerrainTileService.Settings(1, 64, 1024, 4096),
+                _ => TerrainTileOwner.Unlimited,
+                this.Sender.Enqueue,
+                this.Sender.Refuse,
+                clock: () => (long)this.time,
+                queue: this.Sender);
+            this.handover = new TerrainTileHandover(this.Sender, transferKilobytes, old);
+        }
+
+        public double Seconds => this.time / 1000;
+
+        private Player PlayerOf(string uid) => this.Players.Single(player => player.Uid == uid);
+
+        /// <summary>A player who wants the tiles, nearest first: on a connection that takes no time when none is given.</summary>
+        public Player Join(string uid, IReadOnlyList<TerrainTileKey> keys, Connection? connection)
+        {
+            Player player = new(uid, connection);
+            this.Players.Add(player);
+            this.Sender.Touch(uid);
+            this.Service.Apply(uid, new TerrainTileWant
+            {
+                AddStep = [.. keys.Select(k => k.Step)],
+                AddX = [.. keys.Select(k => k.TileX)],
+                AddZ = [.. keys.Select(k => k.TileZ)],
+                AddPriority = [.. keys.Select((_, i) => i)]
+            });
+            return player;
+        }
+
+        private void Send(string uid, TerrainTileData data)
+        {
+            Player player = this.PlayerOf(uid);
+            this.BytesSent += data.Data!.Length;
+            if (player.Connection is Connection line)
+            {
+                player.LineFreeAt = Math.Max(player.LineFreeAt, this.time) + line.Milliseconds(data.Data.Length);
+                player.LongestWait = Math.Max(player.LongestWait, player.LineFreeAt - this.time);
+            }
+
+            if (data.Offset + data.Data.Length == data.Total)
+                this.Arrives(player, new TerrainTileKey(data.Step, data.TileX, data.TileZ), player.Connection == null ? this.time : player.LineFreeAt + (player.Connection.RoundTrip / 2), data.Total);
+        }
+
+        // The client acknowledges a tile in the next of its frames, and the server hears after its own next listener.
+        private void Arrives(Player player, TerrainTileKey key, double at, int bytes)
+        {
+            Assert.True(bytes > 30 * 1024, "the tile is smaller than real ones are");
+            player.Had.Add(key);
+            player.MostUnacknowledged = Math.Max(player.MostUnacknowledged, ++player.Unacknowledged);
+            double frame = Math.Ceiling((at + 0.001) / FrameMilliseconds) * FrameMilliseconds;
+            player.Acknowledgements.Enqueue((frame + (player.Connection?.RoundTrip / 2 ?? 0) + this.acknowledgeAfter, new TerrainTileReceived { Step = key.Step, TileX = key.TileX, TileZ = key.TileZ }));
+        }
+
+        public void Tick()
+        {
+            this.time += TickMilliseconds;
+            if ((long)this.time - this.lastRun > this.interval)
+            {
+                this.lastRun = (long)this.time;
+                long before = this.Sender.TilesSent;
+                long allocated = GC.GetAllocatedBytesForCurrentThread();
+                this.handover.Run(this.Service, 0, (long)this.time);
+                this.AllocatedByRuns += GC.GetAllocatedBytesForCurrentThread() - allocated;
+                this.SentByRun.Add((int)(this.Sender.TilesSent - before));
+            }
+
+            foreach (Player player in this.Players)
+            {
+                while (player.Acknowledgements.TryPeek(out (double Due, TerrainTileReceived Received) next) && next.Due <= this.time)
+                {
+                    _ = player.Acknowledgements.Dequeue();
+                    player.Unacknowledged--;
+                    this.Sender.OnReceived(player.Uid, next.Received);
+                }
+
+                if (player.DoneAt == 0 && this.Service.WantedBy(player.Uid) == 0 && this.Sender.Sending(player.Uid) == 0)
+                    player.DoneAt = this.time;
+            }
+
+            // The disk is read in turn on one thread: once this has been, every read started in this tick has.
+            using ManualResetEventSlim read = new();
+            Assert.True(this.disk.TryRead(this.anyKey, _ => read.Set()));
+            read.Wait();
+        }
+
+        public void RunUntilDone()
+        {
+            while (this.Players.Any(player => player.DoneAt == 0))
+            {
+                Assert.True(this.time < 600_000, "the tiles never all went");
+                this.Tick();
+            }
+        }
+
+        /// <summary>Tiles a second the player had, while there were more to come.</summary>
+        public static double Rate(Player player) => player.Had.Count / (player.DoneAt / 1000);
+
+        /// <summary>What the runs sent, but for the first two, before anything can have been read, and the last few.</summary>
+        public int[] InFullFlow() => [.. this.SentByRun.Skip(2).Take(Math.Max(0, this.SentByRun.FindLastIndex(sent => sent > 0) - 3))];
+
+        public void Dispose() => this.Service.Dispose();
+    }
+
+    [Fact]
+    public void Every_run_sends_what_the_window_has_room_for_thirty_a_second()
+    {
+        using Simulation server = new(tiles);
+        Player player = server.Join("p", tiles.Keys, null);
+        server.RunUntilDone();
+
+        Assert.Equal(tiles.Keys, player.Had); // Each once, the most urgent first.
+        Assert.True(Simulation.Rate(player) >= 28, $"{Simulation.Rate(player):0.0} a second; sent by run {string.Join(' ', server.SentByRun)}");
+    }
+
+    [Fact]
+    public void The_switch_puts_back_two_tiles_every_other_run_fifteen_a_second()
+    {
+        using Simulation server = new(tiles, old: true);
+        Player player = server.Join("p", tiles.Keys, null);
+        server.RunUntilDone();
+
+        Assert.Equal(tiles.Keys, player.Had);
+        Assert.InRange(Simulation.Rate(player), 14, 16);
+        Assert.Equal([0, 2, 0, 2, 0, 2, 0, 2], server.SentByRun.Take(8));
+        server.Tick();
+        server.Tick();
+        Assert.Contains(server.Log, line => line.Contains("240 tiles"));
+    }
+
+    [Theory]
+    [InlineData(0.5, 40)]
+    [InlineData(1, 10)]
+    [InlineData(2, 200)]
+    [InlineData(5, 20)]
+    public void On_a_slow_connection_no_more_than_two_tiles_are_on_their_way_and_the_games_packets_wait_no_longer(double megabits, double roundTrip)
+    {
+        TerrainTileKey[] keys = tiles.Keys[..60];
+        double oldWait, wait, oldRate, rate;
+        using (Simulation old = new(tiles, old: true))
+        {
+            Player player = old.Join("p", keys, new Connection(megabits, roundTrip));
+            old.RunUntilDone();
+            (oldWait, oldRate) = (player.LongestWait, Simulation.Rate(player));
+        }
+
+        using (Simulation server = new(tiles))
+        {
+            Player player = server.Join("p", keys, new Connection(megabits, roundTrip));
+            server.RunUntilDone();
+            Assert.Equal(keys, player.Had);
+            Assert.Equal(TerrainTileProtocol.WindowTiles, player.MostUnacknowledged);
+            (wait, rate) = (player.LongestWait, Simulation.Rate(player));
+        }
+
+        Assert.True(wait <= oldWait * 1.05, $"{wait:0} ms against {oldWait:0}");
+        Assert.True(rate >= oldRate * 0.99, $"{rate:0.0} a second against {oldRate:0.0}");
+    }
+
+    [Fact]
+    public void The_transfer_budget_is_the_same_bytes_a_second_at_every_tick()
+    {
+        // 64 KiB in 50 ms is 1.25 MiB a second, about 31 of these tiles, whoever they go to.
+        using Simulation server = new(tiles, transferKilobytes: 64);
+        _ = server.Join("a", tiles.Keys[..100], new Connection(1000, 1));
+        _ = server.Join("b", tiles.Keys[..100], new Connection(1000, 1));
+        server.RunUntilDone();
+
+        double kilobytesASecond = server.BytesSent / 1024.0 / server.Seconds;
+        Assert.InRange(kilobytesASecond, 64 * 20 * 0.9, (64 * 20) + (64 / server.Seconds));
+    }
+
+    [Fact]
+    public void A_fill_is_summed_up_in_the_log_once()
+    {
+        using Simulation server = new(tiles);
+        _ = server.Join("p", tiles.Keys, null);
+        _ = server.Join("q", tiles.Keys[..20], null);
+        server.RunUntilDone();
+        for (int tick = 0; tick < 20; tick++)
+            server.Tick();
+
+        string line = Assert.Single(server.Log, text => text.Contains("a second"));
+        Assert.Contains("sent client p 240 tiles", line);
+        Assert.Contains("ms a tick on the server's main thread", line);
+    }
+
+    [Fact]
+    public void A_client_that_leaves_in_the_middle_of_a_run_does_not_stop_the_others()
+    {
+        // The game drops a player at once when a send to it fails, which reaches the sender inside its own tick.
+        List<string> sent = [];
+        TerrainTileSender sender = null!;
+        sender = new TerrainTileSender(
+            (uid, _) =>
+            {
+                sent.Add(uid);
+                if (uid == "b")
+                    sender.Remove("b");
+            },
+            (_, _) => { },
+            (_, _) => { });
+        foreach (string uid in new[] { "a", "b", "c" })
+        {
+            sender.Enqueue(uid, tiles.Keys[0], new byte[1000]);
+            sender.Enqueue(uid, new TerrainTileKey(4, 1, 1), new byte[1000]);
+        }
+
+        _ = sender.Tick(1 << 20, 0);
+        Assert.Equal(2, sent.Count(uid => uid == "a"));
+        Assert.Equal(1, sent.Count(uid => uid == "b"));
+        Assert.Equal(2, sent.Count(uid => uid == "c"));
+        Assert.Equal(2, sender.Clients);
+    }
+}

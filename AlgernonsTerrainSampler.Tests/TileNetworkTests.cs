@@ -244,6 +244,7 @@ public class TileNetworkTests
         public readonly TerrainTileSender Sender;
         public (double X, double Z) Position = (512000, 512000);
         private readonly int maxWanted;
+        private TerrainTileHandover? handover;
 
         public Server(int maxWanted = 1024, bool noisy = false)
         {
@@ -269,8 +270,8 @@ public class TileNetworkTests
 
         public void Tick(long now)
         {
-            this.Service.Tick();
-            this.Sender.Tick(64 * 1024, now, this.Service.WantedBy, this.Service.Running, this.Service.Waiting);
+            this.handover ??= new TerrainTileHandover(this.Sender, 64);
+            this.handover.Run(this.Service, 0, now);
         }
 
         public void Dispose() => this.Service.Dispose();
@@ -398,12 +399,12 @@ public class TileNetworkTests
         sender.Enqueue("a", new TerrainTileKey(4, 1, 1), big);
         sender.Enqueue("b", new TerrainTileKey(4, 2, 2), big);
 
-        sender.Tick(64 * 1024, 0, _ => 0, 0, 0);
+        sender.Tick(64 * 1024, 0);
         Assert.Equal(["a", "b"], sent.Select(s => s.Uid));
         Assert.All(sent, s => Assert.Equal(TerrainTileProtocol.FragmentBytes, s.Data.Data!.Length));
 
         for (int tick = 1; tick < 10; tick++)
-            sender.Tick(64 * 1024, tick * 50, _ => 0, 0, 0);
+            sender.Tick(64 * 1024, tick * 50);
 
         foreach (string uid in new[] { "a", "b" })
         {

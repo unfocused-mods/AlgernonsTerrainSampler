@@ -73,7 +73,7 @@ public class TileSenderTests
         public void Tick(int budget = 1 << 20)
         {
             this.Service.Tick();
-            this.Sender.Tick(budget, this.Now, this.Service.WantedBy, this.Service.Running, this.Service.Waiting);
+            this.Sender.Tick(budget, this.Now, this.Service);
         }
 
         /// <summary>The player says it has every tile sent to it whole so far.</summary>
@@ -195,7 +195,7 @@ public class TileSenderTests
 
         for (int tick = 0; tick < 20; tick++)
         {
-            sender.Tick(256 * 1024, tick * 50, _ => 0, 0, 0);
+            sender.Tick(256 * 1024, tick * 50);
             foreach ((string uid, TerrainTileKey key) in sent.Where(s => s.Uid == "fast").ToArray())
                 sender.OnReceived("fast", new TerrainTileReceived { Step = key.Step, TileX = key.TileX, TileZ = key.TileZ });
         }
@@ -206,11 +206,11 @@ public class TileSenderTests
 
         // Acknowledgements of tiles never sent do not open the window.
         sender.OnReceived("slow", new TerrainTileReceived { Step = 4, TileX = 1, TileZ = 1 });
-        sender.Tick(256 * 1024, 2000, _ => 0, 0, 0);
+        sender.Tick(256 * 1024, 2000);
         Assert.Equal(TerrainTileProtocol.WindowTiles, sent.Count(s => s.Uid == "slow"));
 
         sender.OnReceived("slow", new TerrainTileReceived { Step = 4, TileX = Near(0).TileX, TileZ = Near(0).TileZ });
-        sender.Tick(256 * 1024, 2050, _ => 0, 0, 0);
+        sender.Tick(256 * 1024, 2050);
         Assert.Equal([Near(0), Near(1), Near(2)], sent.Where(s => s.Uid == "slow").Select(s => s.Key));
     }
 
@@ -222,7 +222,7 @@ public class TileSenderTests
 
         // Nothing queued for it yet, only wanted: the service is not ticked, so the tiles stay wanted.
         h.Sender.OnWant(Player, Want([Near(0), Near(1)]), h.Service, "");
-        void Tick(long now) => h.Sender.Tick(1 << 20, now, h.Service.WantedBy, h.Service.Running, h.Service.Waiting);
+        void Tick(long now) => h.Sender.Tick(1 << 20, now, h.Service);
         Tick(100000);
         Tick(104999);
         Assert.Empty(Progress());
@@ -255,9 +255,9 @@ public class TileSenderTests
 
         int largest = h.Data.Max(d => d.Total);
         Assert.Equal(TerrainTileProtocol.WindowTiles, h.Sender.TilesSent);
-        Assert.Equal(TerrainTileSender.QueueTiles, h.Sender.Count(Player));
-        Assert.True(h.Sender.BytesHeld(Player) <= TerrainTileSender.QueueTiles * (long)largest);
-        Assert.Equal(40 - TerrainTileProtocol.WindowTiles - TerrainTileSender.QueueTiles, h.Service.WantedBy(Player));
+        Assert.Equal(TerrainTileProtocol.WindowTiles, h.Sender.Count(Player));
+        Assert.True(h.Sender.BytesHeld(Player) <= TerrainTileProtocol.WindowTiles * (long)largest);
+        Assert.Equal(40 - TerrainTileProtocol.WindowTiles - TerrainTileProtocol.WindowTiles, h.Service.WantedBy(Player));
 
         // As it acknowledges, the rest follow, most urgent first, each once.
         for (int tick = 0; tick < 200 && h.Sender.TilesSent < 40; tick++)
@@ -286,7 +286,7 @@ public class TileSenderTests
         int largest = h.Data.Max(d => d.Total);
         Assert.True(largest > 100 * 1024, $"tiles of {largest} bytes are too small to fill the budget");
         Assert.True(h.Service.MemoryBytes <= 1024 * 1024, $"{h.Service.MemoryBytes} bytes in memory");
-        Assert.True(h.Sender.BytesHeld(Player) <= TerrainTileSender.QueueTiles * (long)largest);
+        Assert.True(h.Sender.BytesHeld(Player) <= TerrainTileProtocol.WindowTiles * (long)largest);
 
         Wait.Until(() => h.Sender.TilesSent == keys.Length, () =>
         {
@@ -306,12 +306,12 @@ public class TileSenderTests
         using Harness h = new(memoryMegabytes: 1, noisy: true);
         TerrainTileKey[] keys = [.. Enumerable.Range(0, 20).Select(i => Near(i % 5, i / 5))];
         h.Service.Apply(Player, Want(keys));
-        Wait.Until(() => h.Sender.TilesSent == TerrainTileProtocol.WindowTiles && h.Sender.Count(Player) == TerrainTileSender.QueueTiles, () => h.Tick(), "the window and the queue full");
+        Wait.Until(() => h.Sender.TilesSent == TerrainTileProtocol.WindowTiles && h.Sender.Count(Player) == TerrainTileProtocol.WindowTiles, () => h.Tick(), "the window and the queue full");
         for (int tick = 0; tick < 50; tick++)
             h.Tick();
 
         // Two sent, two queued, nothing more made for a client that takes nothing.
-        Assert.Equal(TerrainTileProtocol.WindowTiles + TerrainTileSender.QueueTiles, h.Service.Generated);
+        Assert.Equal(TerrainTileProtocol.WindowTiles + TerrainTileProtocol.WindowTiles, h.Service.Generated);
         Wait.Until(() => h.Sender.TilesSent == keys.Length, () =>
         {
             h.AcknowledgeAll();
@@ -374,7 +374,7 @@ public class TileSenderTests
         sender.OnWant(Player, Want(keys), null, "Not started yet.");
         Assert.Empty(refusals);
 
-        sender.Tick(256 * 1024, 0, _ => 0, 0, 0);
+        sender.Tick(256 * 1024, 0);
         TerrainTileRefused refused = Assert.Single(refusals);
         Assert.Equal("Not started yet.", refused.Reason);
         Assert.Equal(keys.Length, refused.Count);
@@ -405,12 +405,12 @@ public class TileSenderTests
         sender.Refuse(Player, Near(2), "One reason.");
         sender.Refuse(Player, Near(2), "One reason.");
 
-        sender.Tick(1, 0, _ => 0, 0, 0);
+        sender.Tick(1, 0);
         TerrainTileRefused first = Assert.Single(refusals);
         Assert.Equal("One reason.", first.Reason);
         Assert.Equal([Near(0), Near(2)], first.Keys());
 
-        sender.Tick(1, 50, _ => 0, 0, 0);
+        sender.Tick(1, 50);
         Assert.Equal(2, refusals.Count);
         Assert.Equal([Near(1)], refusals[1].Keys());
     }

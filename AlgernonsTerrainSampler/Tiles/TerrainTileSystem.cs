@@ -233,7 +233,7 @@ public sealed partial class TerrainTileSystem : ModSystem
 
 /// <summary>
 /// Runs a tick that may throw. The first failure of a run is logged in full and the rest only counted, every tick is
-/// tried again, and the first that works says how many failed: a broken tick neither floods the log, twenty lines a
+/// tried again, and the first that works says how many failed: a broken tick neither floods the log, thirty lines a
 /// second, nor stalls its consumers without a word.
 /// </summary>
 internal sealed class TerrainTileTickGuard

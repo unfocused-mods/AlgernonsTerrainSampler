@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 
 namespace AlgernonsTerrainSampler.Tiles;
@@ -8,8 +9,9 @@ namespace AlgernonsTerrainSampler.Tiles;
 /// <summary>
 /// The server's end of the channel, per client: tiles in fragments of at most <see cref="TerrainTileProtocol.FragmentBytes"/>,
 /// and refusals, under a byte budget per tick shared by every client, round robin so that one client's burst cannot
-/// starve the rest. A client gets one tile finished before the next is started, and no more than
-/// <see cref="TerrainTileProtocol.WindowTiles"/> it has not yet said it received.
+/// starve the rest. A client gets one tile finished before the next is started, no more than
+/// <see cref="TilesPerTick"/> in one tick, and no more than <see cref="TerrainTileProtocol.WindowTiles"/> that it has not
+/// yet said it received.
 /// </summary>
 /// <remarks>
 /// <para>The window is there because the game's send does not wait: it hands each packet to the socket and has no queue
@@ -21,12 +23,12 @@ namespace AlgernonsTerrainSampler.Tiles;
 /// <c>CompressPackets</c> is on, as it is by default, and <c>IServerNetworkChannel</c> has no way to send one without.
 /// Tiles are Brotli already, so that is some CPU for nothing; Zstandard passes data it cannot compress quickly, and
 /// fragments small enough to escape it would cost more in packets than it does.</para>
-/// <para>A client's queue holds each tile once, and no more than <see cref="QueueTiles"/>: the service hands a client a
+/// <para>A client's queue holds each tile once, and no more than that: the service hands a client a
 /// tile only while there is room (<see cref="Room"/>), and keeps the rest wanted, within its own memory budget, until
 /// there is. So the sender holds the bytes of three tiles a client at most, the queued ones and the one being sent,
-/// whatever the client does; tiles sent and not yet acknowledged it holds by key alone. A tile leaves the queue when the
-/// client stops wanting it before it has started, and the service counts the queue against the client's
-/// <see cref="TerrainTileService.Settings.MaxWantedTiles"/>.</para>
+/// whatever the client does; tiles sent and not yet acknowledged it holds by key alone. A tile
+/// leaves the queue when the client stops wanting it before it has started, and the service counts the queue against the
+/// client's <see cref="TerrainTileService.Settings.MaxWantedTiles"/>.</para>
 /// <para>Refusals wait for the client's turn too, gathered by reason, so one message answers thousands of tiles. A
 /// client never has more than <see cref="MaxQueuedRefusals"/> waiting: a well behaved one cannot, since each tile it adds
 /// is answered once and it adds no more than the limit, so past that the rest are dropped.</para>
@@ -36,11 +38,18 @@ internal sealed class TerrainTileSender : ITerrainTileQueue
 {
     public const int MaxQueuedRefusals = 65536;
 
-    /// <summary>Tiles a client may have queued behind the one being sent: enough that the window never waits on the service.</summary>
-    public const int QueueTiles = 2;
+    /// <summary>
+    /// Most tiles one client is started on in a tick: 90 a second at the server's usual thirty ticks. With the byte budget,
+    /// it keeps the tick after a long one short, and few the tiles that reach the client's main thread in one frame.
+    /// </summary>
+    public const int TilesPerTick = 3;
+
+    /// <summary>A client's tiles are summed up in the log once none of them waits any more, if they were as many as this.</summary>
+    private const int TilesToTell = 200;
 
     private const int ProgressMilliseconds = 5000;
 
+    private readonly bool old;
     private readonly Action<string, TerrainTileData> sendData;
     private readonly Action<string, TerrainTileRefused> sendRefused;
     private readonly Action<string, TerrainTileProgress> sendProgress;
@@ -53,12 +62,14 @@ internal sealed class TerrainTileSender : ITerrainTileQueue
         Action<string, TerrainTileData> sendData,
         Action<string, TerrainTileRefused> sendRefused,
         Action<string, TerrainTileProgress> sendProgress,
-        Action<string>? log = null)
+        Action<string>? log = null,
+        bool old = false)
     {
         this.sendData = sendData;
         this.sendRefused = sendRefused;
         this.sendProgress = sendProgress;
         this.log = log;
+        this.old = old;
     }
 
     public long BytesSent { get; private set; }
@@ -70,6 +81,15 @@ internal sealed class TerrainTileSender : ITerrainTileQueue
     public long RefusalsSent { get; private set; }
 
     public int Clients => this.clients.Count;
+
+    /// <summary>What the ticks have cost, for the line in the log when a client has had many tiles.</summary>
+    public Func<string>? RunCost { get; set; }
+
+    /// <summary>
+    /// Ticks in which a client that wants tiles, and could have been sent one, had none ready: what it waited on was the
+    /// tiles, their reading or their making, not its connection.
+    /// </summary>
+    public long TicksWithoutATile { get; private set; }
 
     /// <summary>Refused tiles waiting to be told to the client.</summary>
     public int RefusalsQueued(string uid) => this.clients.TryGetValue(uid, out Client? client) ? client.RefusalCount : 0;
@@ -154,7 +174,7 @@ internal sealed class TerrainTileSender : ITerrainTileQueue
     public int Count(string owner) => this.clients.TryGetValue(owner, out Client? client) ? client.Queue.Count : 0;
 
     /// <summary>How many more tiles the client can be handed now; unlimited for an owner that is not a client here.</summary>
-    public int Room(string owner) => this.clients.TryGetValue(owner, out Client? client) ? Math.Max(0, QueueTiles - client.Queue.Count) : int.MaxValue;
+    public int Room(string owner) => this.clients.TryGetValue(owner, out Client? client) ? Math.Max(0, TerrainTileProtocol.WindowTiles - client.Queue.Count) : int.MaxValue;
 
     /// <summary>The bytes of tiles the sender holds for the client: those queued and the one being sent.</summary>
     public long BytesHeld(string uid)
@@ -210,70 +230,50 @@ internal sealed class TerrainTileSender : ITerrainTileQueue
     /// Sends up to <paramref name="budgetBytes"/> of refusals and tile data, a message at a time to each client in turn,
     /// refusals first, and any progress reports that are due.
     /// </summary>
-    /// <param name="wanted">How many tiles a client still wants that are not yet on their way.</param>
-    public void Tick(int budgetBytes, long now, Func<string, int> wanted, int making, int waiting)
+    /// <param name="service">What the clients' tiles come from, for what they still wait for; null when there is none.</param>
+    /// <returns>The bytes sent, by up to one message more than the budget.</returns>
+    public int Tick(int budgetBytes, long now, TerrainTileService? service = null)
     {
+        for (int i = 0; i < this.order.Count; i++)
+        {
+            Client client = this.clients[this.order[i]];
+            client.StartedThisTick = 0;
+            client.NoneReadyThisTick = false;
+        }
+
         int sent = 0;
         int idle = 0;
         while (this.order.Count > 0 && idle < this.order.Count && sent < budgetBytes)
         {
             this.cursor %= this.order.Count;
             Client client = this.clients[this.order[this.cursor]];
+            this.cursor++;
             if (client.Refusals.Count > 0)
             {
                 idle = 0;
                 sent += this.SendRefusals(client);
-                this.cursor++;
                 continue;
             }
 
-            if (client.Current == null)
+            if (client.Current == null && !this.StartNext(client, now, service))
             {
-                if (client.Unacknowledged.Count >= TerrainTileProtocol.WindowTiles || client.Queue.First is not LinkedListNode<(TerrainTileKey Key, byte[] Data)> next)
-                {
-                    idle++;
-                    this.cursor++;
-                    continue;
-                }
-
-                client.Queue.RemoveFirst();
-                _ = client.Queued.Remove(next.Value.Key);
-                _ = client.DroppedInFlight.Remove(next.Value.Key); // This copy was asked for since any copy was dropped.
-                client.Current = next.Value;
+                idle++;
+                continue;
             }
 
             idle = 0;
-            (TerrainTileKey key, byte[] data) = client.Current.Value;
-            int count = Math.Min(TerrainTileProtocol.FragmentBytes, data.Length - client.Offset);
-            this.sendData(client.Uid, new TerrainTileData
-            {
-                Step = key.Step,
-                TileX = key.TileX,
-                TileZ = key.TileZ,
-                Total = data.Length,
-                Offset = client.Offset,
-                Data = data.AsSpan(client.Offset, count).ToArray()
-            });
-
-            client.Offset += count;
-            sent += count;
-            this.BytesSent += count;
-            if (client.Offset >= data.Length)
-            {
-                client.Current = null;
-                client.Offset = 0;
-                client.Unacknowledged.Add(key);
-                this.TilesSent++;
-            }
-
-            this.cursor++;
+            sent += this.SendPiece(client, now);
         }
 
-        foreach (string uid in this.order.ToArray())
+        // By index, not over a copy made every tick: a send that fails can take a client out of the order.
+        for (int i = 0; i < this.order.Count; i++)
         {
-            Client client = this.clients[uid];
-            int left = wanted(client.Uid);
+            Client client = this.clients[this.order[i]];
+            int left = service?.WantedBy(client.Uid) ?? 0;
             int sending = this.Sending(client.Uid);
+            if (left == 0 && sending == 0)
+                this.TellAndForget(client);
+
             if ((left == 0 && sending == 0) || client.LastProgress == long.MinValue)
             {
                 client.LastProgress = now; // Nothing waiting, or newly known: the next report is five seconds after this.
@@ -281,9 +281,92 @@ internal sealed class TerrainTileSender : ITerrainTileQueue
             else if (now - client.LastProgress >= ProgressMilliseconds)
             {
                 client.LastProgress = now;
-                this.sendProgress(client.Uid, new TerrainTileProgress { Wanted = left, Sending = sending, Making = making, Waiting = waiting });
+                this.sendProgress(client.Uid, new TerrainTileProgress { Wanted = left, Sending = sending, Making = service?.Running ?? 0, Waiting = service?.Waiting ?? 0 });
             }
         }
+
+        return sent;
+    }
+
+    // Takes the client's next tile from its queue, if the window and the tick have room for one and one is there.
+    private bool StartNext(Client client, long now, TerrainTileService? service)
+    {
+        if (client.Unacknowledged.Count >= TerrainTileProtocol.WindowTiles || (client.StartedThisTick >= TilesPerTick && !this.old))
+            return false;
+
+        if (client.Queue.First is not LinkedListNode<(TerrainTileKey Key, byte[] Data)> next)
+        {
+            if (client.StartedThisTick == 0 && !client.NoneReadyThisTick && service?.WantedBy(client.Uid) > 0)
+            {
+                client.NoneReadyThisTick = true;
+                this.TicksWithoutATile++;
+                client.TicksWithoutATile++;
+            }
+
+            return false;
+        }
+
+        client.Queue.RemoveFirst();
+        _ = client.Queued.Remove(next.Value.Key);
+        _ = client.DroppedInFlight.Remove(next.Value.Key); // This copy was asked for since any copy was dropped.
+        client.Current = next.Value;
+        client.Offset = 0;
+        client.StartedThisTick++;
+        if (client.Tiles == 0)
+            client.Since = now;
+
+        return true;
+    }
+
+    private int SendPiece(Client client, long now)
+    {
+        (TerrainTileKey key, byte[] data) = client.Current!.Value;
+        int count = Math.Min(TerrainTileProtocol.FragmentBytes, data.Length - client.Offset);
+        TerrainTileData piece = new()
+        {
+            Step = key.Step,
+            TileX = key.TileX,
+            TileZ = key.TileZ,
+            Total = data.Length,
+            Offset = client.Offset,
+            Data = count == data.Length ? data : data.AsSpan(client.Offset, count).ToArray()
+        };
+
+        client.Offset += count;
+        if (client.Offset >= data.Length)
+            this.SentWhole(client, now);
+
+        this.BytesSent += count;
+        this.sendData(client.Uid, piece);
+        return count;
+    }
+
+    private void SentWhole(Client client, long now)
+    {
+        (TerrainTileKey key, byte[] data) = client.Current!.Value;
+        client.Current = null;
+        client.Offset = 0;
+        client.Unacknowledged.Add(key);
+        client.Tiles++;
+        client.Bytes += data.Length;
+        client.LastSent = now;
+        this.TilesSent++;
+    }
+
+    // Once a client has all it wanted: how fast it had them, if they were many, and what held them up.
+    private void TellAndForget(Client client)
+    {
+        if (client.Tiles >= TilesToTell)
+        {
+            double seconds = Math.Max(client.LastSent - client.Since, 1) / 1000.0;
+            this.log?.Invoke(string.Create(
+                CultureInfo.InvariantCulture,
+                $"sent client {client.Uid} {client.Tiles} tiles, {client.Bytes / (1024.0 * 1024.0):0.0} MiB, in {seconds:0.0} s: {client.Tiles / seconds:0.0} a second, {TerrainTileProtocol.WindowTiles} unacknowledged at most; in {client.TicksWithoutATile} tick(s) none was ready{(this.RunCost == null ? "" : $"; {this.RunCost()}")}."));
+        }
+
+        client.Tiles = 0;
+        client.Bytes = 0;
+        client.TicksWithoutATile = 0;
     }
 
     // One message: up to MaxKeysPerWant of the oldest reason's keys. Returns about what it costs on the wire.
@@ -337,6 +420,20 @@ internal sealed class TerrainTileSender : ITerrainTileQueue
 
         /// <summary>Sent whole, not yet acknowledged, oldest first. A key may be here twice if it was asked for again.</summary>
         public readonly List<TerrainTileKey> Unacknowledged = [];
+
+        /// <summary>Tiles started this tick, and whether one could have been but none was there.</summary>
+        public int StartedThisTick;
+        public bool NoneReadyThisTick;
+
+        /// <summary>
+        /// Since the client last had nothing to wait for: when its first tile was started and its last sent, how many, and
+        /// the ticks with none ready.
+        /// </summary>
+        public long Since;
+        public long LastSent;
+        public int Tiles;
+        public long Bytes;
+        public int TicksWithoutATile;
 
         /// <summary>Tiles being sent or awaiting acknowledgement that the client dropped since they were handed over.</summary>
         public readonly HashSet<TerrainTileKey> DroppedInFlight = [];

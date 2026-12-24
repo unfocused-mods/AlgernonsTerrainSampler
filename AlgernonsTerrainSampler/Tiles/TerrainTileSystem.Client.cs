@@ -52,7 +52,7 @@ public sealed partial class TerrainTileSystem
             .SetMessageHandler<TerrainTileData>(this.client.OnData)
             .SetMessageHandler<TerrainTileRefused>(this.client.OnRefused);
 
-        this.clientTickListener = api.Event.RegisterGameTickListener(this.OnClientTick, 50);
+        this.clientTickListener = api.Event.RegisterGameTickListener(this.OnClientTick, TerrainTileHandover.Interval(TerrainTileHandover.Old));
         this.RegisterClientCommands(api);
     }
 

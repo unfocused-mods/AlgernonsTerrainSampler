@@ -21,9 +21,9 @@ public sealed partial class TerrainTileSystem
     private TerrainTileLocalSource? local;
     private TerrainTileService? service;
     private TerrainTileSender? sender;
+    private TerrainTileHandover? handover;
     private long serverTickListener;
     private Process? process;
-    private long lastTick;
     private long lastCpuSample;
     private double lastCpuMilliseconds;
     private double cpuPercent;
@@ -53,7 +53,9 @@ public sealed partial class TerrainTileSystem
             (uid, data) => this.SendTo(uid, data),
             (uid, refused) => this.SendTo(uid, refused),
             (uid, progress) => this.SendTo(uid, progress),
-            this.Log);
+            this.Log,
+            TerrainTileHandover.Old);
+        this.handover = new TerrainTileHandover(this.sender, this.config.TransferKilobytesPerTick, TerrainTileHandover.Old);
 
         // Requests from mods on the server are taken from now on: until the service starts they are refused, with why.
         this.local = new TerrainTileLocalSource(() => this.UnavailableReason, this.Log);
@@ -64,7 +66,7 @@ public sealed partial class TerrainTileSystem
         api.Event.ServerRunPhase(EnumServerRunPhase.RunGame, this.StartService);
         api.Event.ServerRunPhase(EnumServerRunPhase.Shutdown, this.StopService);
         api.Event.PlayerDisconnect += this.OnPlayerDisconnect;
-        this.serverTickListener = api.Event.RegisterGameTickListener(this.OnServerTick, 50);
+        this.serverTickListener = api.Event.RegisterGameTickListener(this.OnServerTick, TerrainTileHandover.Interval(TerrainTileHandover.Old));
     }
 
     // The tile service is an extra: nothing in it may stop the server from starting.
@@ -156,13 +158,13 @@ public sealed partial class TerrainTileSystem
         this.local!.Service = this.service;
         this.process = Process.GetCurrentProcess();
         this.lastCpuMilliseconds = this.process.TotalProcessorTime.TotalMilliseconds;
-        this.lastTick = this.lastCpuSample = Environment.TickCount64;
+        this.lastCpuSample = TerrainTileHandover.Now;
         this.serviceIdentity = identity;
         this.SetAvailable();
 
         api.Logger.Notification("{0}", LogPrefix + string.Create(
             CultureInfo.InvariantCulture,
-            $"terrain tile service ready: {workers} worker(s){(mainThread ? ", sampling on the main thread for Watersheds" : "")}, disk cache {(disk == null ? "off" : $"{this.config.DiskCacheMegabytes} MiB")}, network sampling {(this.config.NetworkSampling ? "on" : "off")}, identity {identity[..12]}."));
+            $"terrain tile service ready: {workers} worker(s){(mainThread ? ", sampling on the main thread for Watersheds" : "")}, disk cache {(disk == null ? "off" : $"{this.config.DiskCacheMegabytes} MiB")}, network sampling {(this.config.NetworkSampling ? "on" : "off")}, identity {identity[..12]}{(TerrainTileHandover.Old ? $"; tiles handed over as before 2.0.0-dev.4, by {TerrainTileHandover.Switch}" : "")}."));
     }
 
     private void StopService()
@@ -284,9 +286,7 @@ public sealed partial class TerrainTileSystem
 
     private void OnServerTick(float dt)
     {
-        long now = Environment.TickCount64;
-        long interval = now - this.lastTick;
-        this.lastTick = now;
+        long now = TerrainTileHandover.Now;
 
         // Mods on the server hear what was answered since the last tick; their callbacks' exceptions are caught there.
         this.local!.Tick();
@@ -302,17 +302,7 @@ public sealed partial class TerrainTileSystem
 
         // The sender runs without a service too: what it refused before the service started still has to go out.
         TerrainTileService? current = this.service;
-        this.serverTick.Run(() =>
-        {
-            if (current != null)
-            {
-                current.UpdateLoad(this.cpuPercent, interval);
-                current.Tick();
-                this.FollowService(current);
-            }
-
-            this.sender!.Tick(this.config.TransferKilobytesPerTick * 1024, now, uid => current?.WantedBy(uid) ?? 0, current?.Running ?? 0, current?.Waiting ?? 0);
-        });
+        this.serverTick.Run(() => this.handover!.Run(current, this.cpuPercent, now, this.FollowService));
 
         if (current != null && this.config.LogTileStats && now - this.lastStatsLog >= 60000 && (current.Running > 0 || current.Waiting > 0 || this.sender!.Clients > 0))
         {
@@ -362,7 +352,7 @@ public sealed partial class TerrainTileSystem
         StringBuilder text = new();
         _ = text.Append(CultureInfo.InvariantCulture, $"Terrain tiles, identity {this.Identity[..12]}, network sampling {(this.config.NetworkSampling ? "on" : "off")}, game process at {this.cpuPercent:0}% CPU.\n");
         _ = text.Append(this.service.Describe());
-        _ = text.Append(CultureInfo.InvariantCulture, $"\nSent: {this.sender!.TilesSent} tiles, {this.sender.BytesSent / (1024.0 * 1024.0):0.0} MiB, and {this.sender.TilesRefused} refusals in {this.sender.RefusalsSent} message(s), to {this.sender.Clients} client(s) seen.");
+        _ = text.Append(CultureInfo.InvariantCulture, $"\nSent: {this.sender!.TilesSent} tiles, {this.sender.BytesSent / (1024.0 * 1024.0):0.0} MiB, and {this.sender.TilesRefused} refusals in {this.sender.RefusalsSent} message(s), to {this.sender.Clients} client(s) seen; in {this.sender.TicksWithoutATile} tick(s) a client could have been sent one and none was ready.");
         return text.ToString();
     }
 }

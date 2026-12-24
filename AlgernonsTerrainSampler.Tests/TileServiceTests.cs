@@ -344,9 +344,32 @@ public class TileServiceTests
 
         using Harness main = new(settings: new TerrainTileService.Settings(1, 64, 1024, 4096, SampleOnMainThread: true, MainThreadBudgetMilliseconds: 1));
         main.Service.Want("a", Near(), 0);
-        main.WaitForReady(1);
+        Wait.Until(() => main.Ready.Count == 1, () =>
+        {
+            main.Now += 33;
+            main.Service.Tick();
+        }, "the tile");
 
         Assert.Equal(workers.Ready[0].Data, main.Ready[0].Data);
+    }
+
+    [Fact]
+    public void Sampling_on_the_main_thread_takes_every_second_tick_however_often_the_service_ticks()
+    {
+        // With no budget at all a slice is the fewest columns there can be, 128, so each tick shows whether it had one.
+        using Harness h = new(settings: new TerrainTileService.Settings(1, 64, 1024, 4096, SampleOnMainThread: true, MainThreadBudgetMilliseconds: 0));
+        h.Service.Want("a", Near(), 0);
+        h.Service.Tick();
+        List<long> sampled = [];
+        for (int tick = 0; tick < 8; tick++)
+        {
+            long before = h.Terrain.Samples;
+            h.Now += 33;
+            h.Service.Tick();
+            sampled.Add(h.Terrain.Samples - before);
+        }
+
+        Assert.Equal([128, 0, 128, 0, 128, 0, 128, 0], sampled);
     }
 
     [Fact]
