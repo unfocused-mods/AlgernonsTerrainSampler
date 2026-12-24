@@ -311,8 +311,28 @@ internal sealed class TerrainTileClientCore : ITerrainTileSource, IDisposable
             return;
 
         _ = this.assemblies.Remove(key);
+        this.Take(key, assembly.Buffer);
+    }
+
+    /// <summary>
+    /// A tile the server handed over whole, in this process and without the channel: as <see cref="OnData"/> for all of it
+    /// at once. The bytes are the server's own, and stay as they are.
+    /// </summary>
+    public void OnWhole(TerrainTileKey key, byte[] data)
+    {
+        if (this.disposed)
+            return;
+
+        this.sendReceived?.Invoke(new TerrainTileReceived { Step = key.Step, TileX = key.TileX, TileZ = key.TileZ });
+        if (this.pending.TryGetValue(key, out Pending? asked) && asked.Stage == Stage.Server)
+            this.Take(key, data);
+    }
+
+    // A tile that has arrived whole, to be decoded for whoever waits for it.
+    private void Take(TerrainTileKey key, byte[] data)
+    {
         this.Received++;
-        this.ReceivedBytes += data.Total;
+        this.ReceivedBytes += data.Length;
 
         // A tile nobody wants any more is still worth keeping: it crossed the network already.
         Pending? waiting = null;
@@ -323,7 +343,7 @@ internal sealed class TerrainTileClientCore : ITerrainTileSource, IDisposable
             waiting = entry;
         }
 
-        this.DecodeLater(key, assembly.Buffer, store: true, waiting);
+        this.DecodeLater(key, data, store: true, waiting);
     }
 
     public void OnRefused(TerrainTileRefused refused)

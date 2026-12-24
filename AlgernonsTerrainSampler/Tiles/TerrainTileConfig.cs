@@ -40,7 +40,10 @@ public sealed class TerrainTileConfig
     /// <summary>Encoded tiles the server keeps in memory.</summary>
     public int MemoryCacheMegabytes { get; set; } = 64;
 
-    /// <summary>Tile data the server sends in 50 ms, so 20 times this a second, all clients together.</summary>
+    /// <summary>
+    /// Tile data the server sends in 50 ms, so 20 times this a second, all clients together. A client in the server's own
+    /// process, as in single player, is handed its tiles without sending them, and they are not counted.
+    /// </summary>
     public int TransferKilobytesPerTick { get; set; } = 256;
 
     /// <summary>Bump to make every cache start again, for a change the identity cannot see.</summary>

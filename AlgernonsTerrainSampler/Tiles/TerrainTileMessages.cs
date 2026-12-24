@@ -10,7 +10,11 @@ internal static class TerrainTileProtocol
 {
     public const string ChannelName = "algernonsterrainsampler";
 
-    /// <summary>Bump on any change to the messages below; a client and server that differ say so and do nothing.</summary>
+    /// <summary>
+    /// Bump on any change to the messages below that the other side cannot ignore; a client and server that differ say so
+    /// and do nothing. A field that an older reader skips, and whose absence a newer one takes for the old behaviour, is no
+    /// such change: <see cref="TerrainTileHello.Process"/>.
+    /// </summary>
     public const int Version = 1;
 
     /// <summary>Largest piece of a tile in one packet.</summary>
@@ -30,8 +34,9 @@ internal static class TerrainTileProtocol
     public const int WindowTiles = 2;
 
     /// <summary>
-    /// The most for a client whose connection is seen to carry them quickly: at the usual tick, 90 tiles a second with
-    /// acknowledgements two ticks behind, and 60 with them four behind.
+    /// The most for a client whose connection is seen to carry them quickly, and the number for the one in the server's own
+    /// process, whose packets wait behind nothing: at the usual tick, 90 tiles a second with acknowledgements two ticks
+    /// behind, and 60 with them four behind.
     /// </summary>
     public const int MostWindowTiles = 8;
 }
@@ -41,6 +46,13 @@ internal static class TerrainTileProtocol
 public sealed class TerrainTileHello
 {
     [ProtoMember(1)] public int Protocol { get; set; } = TerrainTileProtocol.Version;
+
+    /// <summary>
+    /// A random name for the process and the copy of this mod the client runs in, since 2.0.0-dev.4. A server that finds its
+    /// own here is in that process with it, as in single player, and hands it tiles without the channel. Empty from an older
+    /// client; ignored by an older server.
+    /// </summary>
+    [ProtoMember(2)] public string Process { get; set; } = "";
 }
 
 /// <summary>Server to client, in answer to a hello: whether it serves tiles, and on what terms.</summary>

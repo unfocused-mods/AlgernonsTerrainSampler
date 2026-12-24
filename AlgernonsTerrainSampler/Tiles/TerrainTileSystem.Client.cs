@@ -17,6 +17,7 @@ namespace AlgernonsTerrainSampler.Tiles;
 public sealed partial class TerrainTileSystem
 {
     private TerrainTileTickGuard clientTick = null!;
+    private TerrainTileTickGuard clientTake = null!;
     private ICoreClientAPI? capi;
     private IClientNetworkChannel? clientChannel;
     private TerrainTileClientCore? client;
@@ -31,13 +32,14 @@ public sealed partial class TerrainTileSystem
             want => this.clientChannel?.SendPacket(want),
             this.OpenClientDisk,
             this.Log,
-            () => this.clientChannel?.SendPacket(new TerrainTileHello()),
+            () => this.clientChannel?.SendPacket(new TerrainTileHello { Process = TerrainTileHandover.Old ? "" : TerrainTileHandover.Process }),
             received => this.clientChannel?.SendPacket(received));
         this.client.AvailabilityChanged += this.OnClientAvailabilityChanged;
         this.client.StatusReceived += this.OnClientStatus;
         this.requests = this.client.Requests;
         this.UnavailableReason = this.client.UnavailableReason;
         this.clientTick = new TerrainTileTickGuard("the terrain tile client's tick", message => api.Logger.Error("{0}", LogPrefix + message), this.Log);
+        this.clientTake = new TerrainTileTickGuard("taking a terrain tile from the server", message => api.Logger.Error("{0}", LogPrefix + message), this.Log);
 
         this.clientChannel = api.Network.RegisterChannel(TerrainTileProtocol.ChannelName)
             .RegisterMessageType<TerrainTileHello>()
@@ -55,6 +57,20 @@ public sealed partial class TerrainTileSystem
         this.clientTickListener = api.Event.RegisterGameTickListener(this.OnClientTick, TerrainTileHandover.Interval(TerrainTileHandover.Old));
         this.RegisterClientCommands(api);
     }
+
+    /// <summary>
+    /// A tile from the server's half of this same process, on the server's thread. The game runs it in the client's next
+    /// frame, as it would a packet, and outside its own catch, so nothing may come out of it; one that comes as the client
+    /// leaves is let go.
+    /// </summary>
+    internal void TakeFromServerHere(TerrainTileKey key, byte[] data)
+        => this.capi?.Event.EnqueueMainThreadTask(
+            () =>
+            {
+                if (this.clientChannel?.Connected == true)
+                    this.clientTake.Run(() => this.client!.OnWhole(key, data));
+            },
+            "terrainsamplertile");
 
     private void OnClientTick(float dt) => this.clientTick.Run(this.ClientTick);
 

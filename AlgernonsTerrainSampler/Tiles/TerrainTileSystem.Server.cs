@@ -54,6 +54,7 @@ public sealed partial class TerrainTileSystem
             (uid, refused) => this.SendTo(uid, refused),
             (uid, progress) => this.SendTo(uid, progress),
             this.Log,
+            (_, key, data) => ClientInstance?.TakeFromServerHere(key, data),
             TerrainTileHandover.Old);
         this.handover = new TerrainTileHandover(this.sender, this.config.TransferKilobytesPerTick, TerrainTileHandover.Old);
 
@@ -227,7 +228,11 @@ public sealed partial class TerrainTileSystem
         if (this.greeted.Add(player.PlayerUID))
             this.Log(status.Available ? $"{player.PlayerName} asked for terrain tiles: serving them." : $"{player.PlayerName} asked for terrain tiles: not serving them: {status.Reason}");
 
+        // A client that knows this process by its name is in it: single player, or the player who opened the world to others.
         this.sender!.Touch(player.PlayerUID);
+        if (hello.Process == TerrainTileHandover.Process)
+            this.sender.UseProcess(player.PlayerUID);
+
         this.serverChannel!.SendPacket(status, player);
     }
 

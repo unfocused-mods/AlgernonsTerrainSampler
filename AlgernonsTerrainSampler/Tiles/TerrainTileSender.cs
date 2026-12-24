@@ -11,7 +11,8 @@ namespace AlgernonsTerrainSampler.Tiles;
 /// and refusals, under a byte budget per tick shared by every client, round robin so that one client's burst cannot
 /// starve the rest. A client gets one tile finished before the next is started, no more than
 /// <see cref="TilesPerTick"/> in one tick, and no more than its window (<see cref="TerrainTileWindow"/>) that it has not yet
-/// said it received.
+/// said it received. The client in the server's own process, as in single player, gets its tiles whole, as they are in the
+/// service's memory, without the channel (<see cref="UseProcess"/>).
 /// </summary>
 /// <remarks>
 /// <para>The window is there because the game's send does not wait: it hands each packet to the socket and has no queue
@@ -19,6 +20,9 @@ namespace AlgernonsTerrainSampler.Tiles;
 /// a client that acknowledges honestly. One that acknowledges tiles it has not read can still have the game buffer
 /// sends to it at up to the byte budget's rate, and the game's <c>SendAsync</c> offers neither a limit nor a way to see
 /// how much is buffered; the budget per tick, shared by every client, is what bounds that.</para>
+/// <para>The channel costs six copies of a tile, between the fragments, the messages and the packets of both ends. In one
+/// process that is garbage the player's own game has to collect, some 250 KiB a tile, for bytes that both ends can read
+/// where they are.</para>
 /// <para>The game's channel compresses every packet over 1,460 bytes with Zstandard while the server's
 /// <c>CompressPackets</c> is on, as it is by default, and <c>IServerNetworkChannel</c> has no way to send one without.
 /// Tiles are Brotli already, so that is some CPU for nothing; Zstandard passes data it cannot compress quickly, and
@@ -53,6 +57,7 @@ internal sealed class TerrainTileSender : ITerrainTileQueue
     private readonly Action<string, TerrainTileData> sendData;
     private readonly Action<string, TerrainTileRefused> sendRefused;
     private readonly Action<string, TerrainTileProgress> sendProgress;
+    private readonly Action<string, TerrainTileKey, byte[]>? sendWhole;
     private readonly Action<string>? log;
     private readonly Dictionary<string, Client> clients = new(StringComparer.Ordinal);
     private readonly List<string> order = [];
@@ -63,11 +68,13 @@ internal sealed class TerrainTileSender : ITerrainTileQueue
         Action<string, TerrainTileRefused> sendRefused,
         Action<string, TerrainTileProgress> sendProgress,
         Action<string>? log = null,
+        Action<string, TerrainTileKey, byte[]>? sendWhole = null,
         bool old = false)
     {
         this.sendData = sendData;
         this.sendRefused = sendRefused;
         this.sendProgress = sendProgress;
+        this.sendWhole = sendWhole;
         this.log = log;
         this.old = old;
     }
@@ -94,8 +101,19 @@ internal sealed class TerrainTileSender : ITerrainTileQueue
     /// <summary>How many tiles the client may have unacknowledged now.</summary>
     public int Window(string uid) => this.clients.TryGetValue(uid, out Client? client) ? this.WindowOf(client) : 0;
 
+    /// <summary>
+    /// The client is in this process, so its tiles go to it whole and without the channel, and nothing of the game's waits
+    /// behind them.
+    /// </summary>
+    public void UseProcess(string uid)
+    {
+        if (this.sendWhole != null && !this.old)
+            this.ClientFor(uid).InProcess = true;
+    }
+
     private int WindowOf(Client client)
         => this.old ? TerrainTileProtocol.WindowTiles
+            : client.InProcess ? TerrainTileProtocol.MostWindowTiles
             : client.Window.Tiles;
 
     /// <summary>Refused tiles waiting to be told to the client.</summary>
@@ -244,7 +262,7 @@ internal sealed class TerrainTileSender : ITerrainTileQueue
 
     /// <summary>
     /// Sends up to <paramref name="budgetBytes"/> of refusals and tile data, a message at a time to each client in turn,
-    /// refusals first, and any progress reports that are due.
+    /// refusals first, and any progress reports that are due. Tiles handed over within the process are not data sent.
     /// </summary>
     /// <param name="service">What the clients' tiles come from, for what they still wait for; null when there is none.</param>
     /// <returns>The bytes sent, by up to one message more than the budget.</returns>
@@ -278,7 +296,7 @@ internal sealed class TerrainTileSender : ITerrainTileQueue
             }
 
             idle = 0;
-            sent += this.SendPiece(client, now);
+            sent += client.InProcess ? this.HandWhole(client, now) : this.SendPiece(client, now);
         }
 
         // By index, not over a copy made every tick: a send that fails can take a client out of the order.
@@ -357,6 +375,15 @@ internal sealed class TerrainTileSender : ITerrainTileQueue
         return count;
     }
 
+    private int HandWhole(Client client, long now)
+    {
+        (TerrainTileKey key, byte[] data) = client.Current!.Value;
+        this.SentWhole(client, now);
+        this.BytesSent += data.Length;
+        this.sendWhole!(client.Uid, key, data);
+        return 0;
+    }
+
     private void SentWhole(Client client, long now)
     {
         (TerrainTileKey key, byte[] data) = client.Current!.Value;
@@ -377,7 +404,7 @@ internal sealed class TerrainTileSender : ITerrainTileQueue
             double seconds = Math.Max(client.LastSent - client.Since, 1) / 1000.0;
             this.log?.Invoke(string.Create(
                 CultureInfo.InvariantCulture,
-                $"sent client {client.Uid} {client.Tiles} tiles, {client.Bytes / (1024.0 * 1024.0):0.0} MiB, in {seconds:0.0} s: {client.Tiles / seconds:0.0} a second, {this.WindowOf(client)} unacknowledged at most; in {client.TicksWithoutATile} tick(s) none was ready{(this.RunCost == null ? "" : $"; {this.RunCost()}")}."));
+                $"sent client {client.Uid} {client.Tiles} tiles, {client.Bytes / (1024.0 * 1024.0):0.0} MiB, in {seconds:0.0} s: {client.Tiles / seconds:0.0} a second{(client.InProcess ? ", within this process" : "")}, {this.WindowOf(client)} unacknowledged at most; in {client.TicksWithoutATile} tick(s) none was ready{(this.RunCost == null ? "" : $"; {this.RunCost()}")}."));
         }
 
         client.Tiles = 0;
@@ -437,8 +464,11 @@ internal sealed class TerrainTileSender : ITerrainTileQueue
         /// <summary>Sent whole, not yet acknowledged, oldest first. A key may be here twice if it was asked for again.</summary>
         public readonly List<Sent> Unacknowledged = [];
 
-        /// <summary>How many of those there may be.</summary>
+        /// <summary>How many of those there may be, for a client that is not <see cref="InProcess"/>.</summary>
         public readonly TerrainTileWindow Window = new();
+
+        /// <summary>In the server's own process, so tiles go to it whole, without the channel.</summary>
+        public bool InProcess;
 
         /// <summary>Tiles started this tick, and whether one could have been but none was there.</summary>
         public int StartedThisTick;

@@ -13,8 +13,8 @@ namespace AlgernonsTerrainSampler.Tiles;
 /// <para>Up to 2.0.0-dev.3 the reads were started before the sending, when there was never room for them: each run either
 /// sent two tiles or read two, on every second tick of the server, which came to 15 tiles a second.</para>
 /// <para><c>VS_RTX_TILE_HANDOVER=0</c> in the environment, read once, puts that back whole, on whichever side it is set:
-/// the order, the listeners' interval, and two tiles unacknowledged for every client. It is there so that one build can be
-/// measured both ways.</para>
+/// the order, the listeners' interval, two tiles unacknowledged for every client, and single player over the channel. It is
+/// there so that one build can be measured both ways.</para>
 /// <para>Main thread only.</para>
 /// </remarks>
 internal sealed class TerrainTileHandover
@@ -52,6 +52,12 @@ internal sealed class TerrainTileHandover
 
     /// <summary>How often the listeners on both sides ask to run.</summary>
     public static int Interval(bool old) => old ? OldListenerMilliseconds : ListenerMilliseconds;
+
+    /// <summary>
+    /// This process and this copy of the mod, by a name made up as it was loaded: what a client's
+    /// <see cref="TerrainTileHello.Process"/> is compared with.
+    /// </summary>
+    public static string Process { get; } = Guid.NewGuid().ToString("N");
 
     /// <summary>A clock for the listeners and the acknowledgements, finer than the system's 16 ms.</summary>
     public static long Now => (long)Stopwatch.GetElapsedTime(0).TotalMilliseconds;

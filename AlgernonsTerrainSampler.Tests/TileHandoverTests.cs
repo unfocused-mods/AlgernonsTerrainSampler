@@ -1,4 +1,6 @@
+using System.IO;
 using AlgernonsTerrainSampler.Tiles;
+using ProtoBuf;
 
 namespace AlgernonsTerrainSampler.Tests;
 
@@ -84,7 +86,7 @@ public class TileHandoverTests(TilesOnDisk tiles) : IClassFixture<TilesOnDisk>
             this.anyKey = tiles.Keys[0];
             this.interval = TerrainTileHandover.Interval(old);
             this.acknowledgeAfter = acknowledgeAfter;
-            this.Sender = new TerrainTileSender(this.Send, (_, _) => Assert.Fail("a tile was refused"), (_, _) => { }, this.Log.Add, old);
+            this.Sender = new TerrainTileSender(this.Send, (_, _) => Assert.Fail("a tile was refused"), (_, _) => { }, this.Log.Add, (uid, key, data) => this.Arrives(this.PlayerOf(uid), key, this.time, data.Length), old);
             this.Service = new TerrainTileService(
                 1024000,
                 1024000,
@@ -103,12 +105,15 @@ public class TileHandoverTests(TilesOnDisk tiles) : IClassFixture<TilesOnDisk>
 
         private Player PlayerOf(string uid) => this.Players.Single(player => player.Uid == uid);
 
-        /// <summary>A player who wants the tiles, nearest first: on a connection that takes no time when none is given.</summary>
+        /// <summary>A player who wants the tiles, nearest first: in the server's process when there is no connection.</summary>
         public Player Join(string uid, IReadOnlyList<TerrainTileKey> keys, Connection? connection)
         {
             Player player = new(uid, connection);
             this.Players.Add(player);
             this.Sender.Touch(uid);
+            if (connection == null)
+                this.Sender.UseProcess(uid);
+
             this.Service.Apply(uid, new TerrainTileWant
             {
                 AddStep = [.. keys.Select(k => k.Step)],
@@ -193,17 +198,24 @@ public class TileHandoverTests(TilesOnDisk tiles) : IClassFixture<TilesOnDisk>
         public void Dispose() => this.Service.Dispose();
     }
 
-    [Fact]
-    public void Every_run_sends_tiles_sixty_a_second_or_more()
+    [Theory]
+    [InlineData(0, 85)]
+    [InlineData(33, 70)]
+    [InlineData(67, 58)]
+    public void In_single_player_every_run_sends_tiles_sixty_a_second_or_more(double acknowledgeAfter, double atLeast)
     {
-        using Simulation server = new(tiles);
+        using Simulation server = new(tiles, acknowledgeAfter: acknowledgeAfter);
         Player player = server.Join("p", tiles.Keys, null);
         server.RunUntilDone();
 
         Assert.Equal(tiles.Keys, player.Had); // Each once, the most urgent first.
-        Assert.True(Simulation.Rate(player) >= 60, $"{Simulation.Rate(player):0.0} a second; sent by run {string.Join(' ', server.SentByRun)}");
+        Assert.True(Simulation.Rate(player) >= atLeast, $"{Simulation.Rate(player):0.0} a second; sent by run {string.Join(' ', server.SentByRun)}");
         Assert.All(server.SentByRun, sent => Assert.True(sent <= TerrainTileSender.TilesPerTick));
-        Assert.DoesNotContain(0, server.InFullFlow().Skip(25)); // Once the window has grown.
+        Assert.True(server.InFullFlow().Average() >= 1.9, $"sent by run {string.Join(' ', server.SentByRun)}");
+        if (acknowledgeAfter == 0)
+            Assert.DoesNotContain(0, server.InFullFlow());
+
+        Assert.Equal(0, server.BytesSent); // None of it over the channel.
     }
 
     [Fact]
@@ -218,7 +230,8 @@ public class TileHandoverTests(TilesOnDisk tiles) : IClassFixture<TilesOnDisk>
         Assert.Equal([0, 2, 0, 2, 0, 2, 0, 2], server.SentByRun.Take(8));
         server.Tick();
         server.Tick();
-        Assert.Contains(server.Log, line => line.Contains("240 tiles"));
+        Assert.True(server.BytesSent > 0, "single player did not go over the channel");
+        Assert.Contains(server.Log, line => line.Contains("240 tiles") && !line.Contains("within this process"));
     }
 
     [Theory]
@@ -275,10 +288,12 @@ public class TileHandoverTests(TilesOnDisk tiles) : IClassFixture<TilesOnDisk>
     public void A_slow_player_keeps_its_window_beside_a_fast_one_and_neither_holds_the_other_up()
     {
         using Simulation server = new(tiles);
+        Player host = server.Join("host", tiles.Keys, null);
         Player fast = server.Join("fast", tiles.Keys, new Connection(200, 10));
         Player slow = server.Join("slow", tiles.Keys[..40], new Connection(1, 50));
         server.RunUntilDone();
 
+        Assert.True(Simulation.Rate(host) >= 60, $"{Simulation.Rate(host):0.0} a second");
         Assert.True(Simulation.Rate(fast) >= 55, $"{Simulation.Rate(fast):0.0} a second");
         Assert.Equal(TerrainTileProtocol.WindowTiles, slow.MostUnacknowledged);
         Assert.Equal(tiles.Keys[..40], slow.Had);
@@ -298,6 +313,23 @@ public class TileHandoverTests(TilesOnDisk tiles) : IClassFixture<TilesOnDisk>
     }
 
     [Fact]
+    public void In_single_player_a_tile_leaves_the_server_hardly_any_garbage()
+    {
+        double Garbage(bool old)
+        {
+            using Simulation server = new(tiles, old);
+            _ = server.Join("p", tiles.Keys, null);
+            server.RunUntilDone();
+            return server.AllocatedByRuns / 1024.0 / tiles.Keys.Length;
+        }
+
+        _ = Garbage(old: false); // Compiled, and its lists grown.
+        double now = Garbage(old: false), before = Garbage(old: true);
+        Assert.True(now < 4, $"{now:0.0} KiB a tile");
+        Assert.True(before > 40, $"{before:0.0} KiB a tile before: the fragments' copies");
+    }
+
+    [Fact]
     public void A_fill_is_summed_up_in_the_log_once()
     {
         using Simulation server = new(tiles);
@@ -309,6 +341,7 @@ public class TileHandoverTests(TilesOnDisk tiles) : IClassFixture<TilesOnDisk>
 
         string line = Assert.Single(server.Log, text => text.Contains("a second"));
         Assert.Contains("sent client p 240 tiles", line);
+        Assert.Contains("within this process, 8 unacknowledged at most", line);
         Assert.Contains("ms a tick on the server's main thread", line);
     }
 
@@ -353,6 +386,131 @@ public class TileHandoverTests(TilesOnDisk tiles) : IClassFixture<TilesOnDisk>
 
         Assert.Equal(TerrainTileProtocol.MostWindowTiles, window.Tiles);
     }
+}
+
+/// <summary>Both halves in one process, and versions of the protocol's messages that differ.</summary>
+public class TileInProcessTests
+{
+    private const string Player = "player-uid";
+    private static readonly TerrainTileKey Key = new(4, 1000, 1000);
+
+    // The hello as it was up to 2.0.0-dev.3.
+    [ProtoContract]
+    public sealed class OldHello
+    {
+        [ProtoMember(1)] public int Protocol { get; set; } = 1;
+    }
+
+    private static TTo Cross<TFrom, TTo>(TFrom message)
+    {
+        using MemoryStream stream = new();
+        Serializer.Serialize(stream, message);
+        stream.Position = 0;
+        return Serializer.Deserialize<TTo>(stream);
+    }
+
+    [Fact]
+    public void An_older_client_is_not_taken_to_be_in_the_process_and_an_older_server_reads_a_newer_hello()
+    {
+        TerrainTileHello fromOld = Cross<OldHello, TerrainTileHello>(new OldHello());
+        Assert.Equal(TerrainTileProtocol.Version, fromOld.Protocol);
+        Assert.NotEqual(TerrainTileHandover.Process, fromOld.Process);
+
+        OldHello fromNew = Cross<TerrainTileHello, OldHello>(new TerrainTileHello { Process = TerrainTileHandover.Process });
+        Assert.Equal(1, fromNew.Protocol);
+
+        Assert.Equal(TerrainTileHandover.Process, Cross<TerrainTileHello, TerrainTileHello>(new TerrainTileHello { Process = TerrainTileHandover.Process }).Process);
+    }
+
+    [Fact]
+    public void Without_a_way_to_hand_tiles_over_or_with_the_switch_a_client_here_is_served_over_the_channel()
+    {
+        foreach (bool old in new[] { false, true })
+        {
+            int pieces = 0, whole = 0;
+            TerrainTileSender sender = new((_, _) => pieces++, (_, _) => { }, (_, _) => { }, sendWhole: old ? (_, _, _) => whole++ : null, old: old);
+            sender.Touch(Player);
+            sender.UseProcess(Player);
+            sender.Enqueue(Player, Key, new byte[1000]);
+            _ = sender.Tick(1 << 20, 0);
+            Assert.Equal((1, 0), (pieces, whole));
+            Assert.Equal(TerrainTileProtocol.WindowTiles, sender.Window(Player));
+        }
+    }
+
+    private static TerrainTileClientCore Client(List<TerrainTileWant> wants, List<TerrainTileReceived> received)
+    {
+        TerrainTileClientCore core = new(wants.Add, _ => null, sendReceived: received.Add, background: work => work());
+        core.OnStatus(new TerrainTileStatus { Available = true, Identity = TerrainTileIdentity.Hash(writer => writer.Write("in process")), MaxWantedTiles = 1024 });
+        return core;
+    }
+
+    [Fact]
+    public void A_tile_handed_over_whole_reaches_its_consumer_and_is_acknowledged_wanted_or_not()
+    {
+        List<TerrainTileReceived> received = [];
+        List<TerrainTile> had = [];
+        using TerrainTileClientCore client = Client([], received);
+        TerrainTile tile = new(Key);
+        tile.Height[5] = 123;
+        byte[] data = TerrainTileCodec.Encode(tile);
+        byte[] before = [.. data];
+
+        client.OnWhole(Key, data); // Nobody asked for it.
+        client.Tick();
+        Assert.Equal(0, client.Received);
+        Assert.Equal(Key.TileX, Assert.Single(received).TileX);
+
+        _ = client.Requests.Request(Key, 0, had.Add, Assert.Fail);
+        client.Tick();
+        client.OnWhole(Key, data);
+        Assert.Empty(had); // Never inside the call that brought it.
+        client.Tick();
+        Assert.Equal(123, Assert.Single(had).Height[5]);
+        Assert.Equal(2, received.Count);
+        Assert.Equal(0, client.OnServer);
+
+        client.OnWhole(Key, data); // A second copy, as after a drop and a new want: acknowledged, and no more.
+        client.Tick();
+        _ = Assert.Single(had);
+        Assert.Equal(3, received.Count);
+        Assert.Equal(before, data);
+    }
+
+    [Fact]
+    public void A_tile_handed_over_as_the_client_goes_is_let_go()
+    {
+        List<TerrainTileReceived> received = [];
+        TerrainTileClientCore client = Client([], received);
+        _ = client.Requests.Request(Key, 0, _ => Assert.Fail("a tile after the end"), null);
+        client.Tick();
+        client.Dispose();
+        client.OnWhole(Key, TerrainTileCodec.Encode(new TerrainTile(Key)));
+        client.Tick();
+        Assert.Empty(received);
+    }
+
+    [Fact]
+    public void Dropped_on_its_way_and_asked_for_again_it_is_handed_over_again()
+    {
+        List<TerrainTileKey> whole = [];
+        TerrainTileSender sender = new((_, _) => Assert.Fail("over the channel"), (_, _) => { }, (_, _) => { }, sendWhole: (_, key, _) => whole.Add(key));
+        sender.UseProcess(Player);
+        using TerrainTileService service = new(1024000, 1024000, new FakeTerrain().Sample, null, new TerrainTileService.Settings(1, 64, 1024, 4096), _ => TerrainTileOwner.Unlimited, sender.Enqueue, sender.Refuse, queue: sender);
+        TerrainTileHandover handover = new(sender, 256);
+        long now = 0;
+        service.Want(Player, Key, 0);
+        Wait.Until(() => whole.Count == 1, () => handover.Run(service, 0, now += 33), "the tile");
+
+        service.Want(Player, Key, 0); // Still on its way: no more than a change of priority.
+        handover.Run(service, 0, now += 33);
+        _ = Assert.Single(whole);
+
+        service.Drop(Player, Key);
+        service.Want(Player, Key, 0);
+        handover.Run(service, 0, now += 33);
+        Assert.Equal([Key, Key], whole);
+    }
 
     [Fact]
     public void A_client_that_leaves_in_the_middle_of_a_run_does_not_stop_the_others()
@@ -371,7 +529,7 @@ public class TileHandoverTests(TilesOnDisk tiles) : IClassFixture<TilesOnDisk>
             (_, _) => { });
         foreach (string uid in new[] { "a", "b", "c" })
         {
-            sender.Enqueue(uid, tiles.Keys[0], new byte[1000]);
+            sender.Enqueue(uid, Key, new byte[1000]);
             sender.Enqueue(uid, new TerrainTileKey(4, 1, 1), new byte[1000]);
         }
 
