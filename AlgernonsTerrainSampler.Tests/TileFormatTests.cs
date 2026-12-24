@@ -77,6 +77,22 @@ public class TileFormatTests
     }
 
     [Fact]
+    public void A_decoded_tile_leaves_nothing_but_itself_and_takes_nothing_from_the_one_before()
+    {
+        TerrainTileKey key = new(4, 1000, 1001), other = new(8, 900, 901);
+        byte[] encoded = TerrainTileCodec.Encode(Make(key)), before = TerrainTileCodec.Encode(Make(other));
+        _ = TerrainTileCodec.Decode(before, other);
+        long allocated = GC.GetAllocatedBytesForCurrentThread();
+        TerrainTile decoded = TerrainTileCodec.Decode(encoded, key);
+        allocated = GC.GetAllocatedBytesForCurrentThread() - allocated;
+
+        Assert.Equal(encoded, TerrainTileCodec.Encode(decoded));
+
+        // Eleven bytes a column are the tile's own. The buffer it is unpacked through would be a quarter of a megabyte more.
+        Assert.InRange(allocated, TerrainTileKey.ColumnCount * 11, (TerrainTileKey.ColumnCount * 11) + (16 * 1024));
+    }
+
+    [Fact]
     public void A_tile_keeps_each_columns_top_rock_by_code()
     {
         TerrainTileKey key = new(64, 30, 31);

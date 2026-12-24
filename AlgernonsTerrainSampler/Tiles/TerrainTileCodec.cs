@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Buffers;
 using System.Buffers.Binary;
 using System.IO;
 using System.IO.Compression;
@@ -109,12 +110,25 @@ internal static class TerrainTileCodec
         if (!Verify(encoded, expected))
             throw new InvalidDataException($"Terrain tile data for {expected} is damaged or names another tile.");
 
-        byte[] raw = new byte[PlaneBytes + MostPaletteBytes];
-        if (!BrotliDecoder.TryDecompress(encoded[HeaderBytes..], raw, out int written) || written <= PlaneBytes)
-            throw new InvalidDataException($"Terrain tile data for {expected} does not decompress to a whole tile.");
+        // From the pool: at a quarter of a megabyte it would be a large object, and the tiles of a fill, one after another,
+        // would have the whole heap collected for them.
+        byte[] raw = ArrayPool<byte>.Shared.Rent(PlaneBytes + MostPaletteBytes);
+        try
+        {
+            if (!BrotliDecoder.TryDecompress(encoded[HeaderBytes..], raw.AsSpan(0, PlaneBytes + MostPaletteBytes), out int written) || written <= PlaneBytes)
+                throw new InvalidDataException($"Terrain tile data for {expected} does not decompress to a whole tile.");
 
+            return FromPlanes(raw.AsSpan(0, written), expected);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(raw);
+        }
+    }
+
+    private static TerrainTile FromPlanes(ReadOnlySpan<byte> planes, TerrainTileKey expected)
+    {
         TerrainTile tile = new(expected);
-        ReadOnlySpan<byte> planes = raw;
         int offset = 0;
         Read16(planes, MemoryMarshal.Cast<short, ushort>(tile.Height.AsSpan()), ref offset);
         Read8(planes, tile.ClimateR, ref offset);
@@ -124,7 +138,7 @@ internal static class TerrainTileCodec
         Read16(planes, tile.Forest, ref offset);
         Read16(planes, tile.Shrub, ref offset);
         Read8(planes, tile.Rock, ref offset);
-        tile.RockCodes = DecodePalette(planes[offset..written], expected);
+        tile.RockCodes = DecodePalette(planes[offset..], expected);
         foreach (byte index in tile.Rock)
         {
             if (index >= tile.RockCodes.Length)
