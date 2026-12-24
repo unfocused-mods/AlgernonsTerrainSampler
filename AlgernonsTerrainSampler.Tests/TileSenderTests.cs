@@ -81,7 +81,7 @@ public class TileSenderTests
         {
             TerrainTileData[] whole = [.. this.Data.Where(d => d.Offset + d.Data!.Length == d.Total)];
             for (; this.acknowledged < whole.Length; this.acknowledged++)
-                this.Sender.OnReceived(Player, new TerrainTileReceived { Step = whole[this.acknowledged].Step, TileX = whole[this.acknowledged].TileX, TileZ = whole[this.acknowledged].TileZ });
+                this.Sender.OnReceived(Player, new TerrainTileReceived { Step = whole[this.acknowledged].Step, TileX = whole[this.acknowledged].TileX, TileZ = whole[this.acknowledged].TileZ }, this.Now);
         }
 
         public void WaitForDisk() => Wait.Until(() => this.Disk == null || this.Disk.Ready, () => { }, "the disk index");
@@ -197,7 +197,7 @@ public class TileSenderTests
         {
             sender.Tick(256 * 1024, tick * 50);
             foreach ((string uid, TerrainTileKey key) in sent.Where(s => s.Uid == "fast").ToArray())
-                sender.OnReceived("fast", new TerrainTileReceived { Step = key.Step, TileX = key.TileX, TileZ = key.TileZ });
+                sender.OnReceived("fast", new TerrainTileReceived { Step = key.Step, TileX = key.TileX, TileZ = key.TileZ }, tick * 50);
         }
 
         Assert.Equal(TerrainTileProtocol.WindowTiles, sent.Count(s => s.Uid == "slow"));
@@ -205,11 +205,11 @@ public class TileSenderTests
         Assert.Equal(10, sender.Sending("slow"));
 
         // Acknowledgements of tiles never sent do not open the window.
-        sender.OnReceived("slow", new TerrainTileReceived { Step = 4, TileX = 1, TileZ = 1 });
+        sender.OnReceived("slow", new TerrainTileReceived { Step = 4, TileX = 1, TileZ = 1 }, 2000);
         sender.Tick(256 * 1024, 2000);
         Assert.Equal(TerrainTileProtocol.WindowTiles, sent.Count(s => s.Uid == "slow"));
 
-        sender.OnReceived("slow", new TerrainTileReceived { Step = 4, TileX = Near(0).TileX, TileZ = Near(0).TileZ });
+        sender.OnReceived("slow", new TerrainTileReceived { Step = 4, TileX = Near(0).TileX, TileZ = Near(0).TileZ }, 2050);
         sender.Tick(256 * 1024, 2050);
         Assert.Equal([Near(0), Near(1), Near(2)], sent.Where(s => s.Uid == "slow").Select(s => s.Key));
     }

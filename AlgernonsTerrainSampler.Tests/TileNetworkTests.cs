@@ -336,7 +336,7 @@ public class TileNetworkTests
                 switch (message)
                 {
                     case TerrainTileWant want: server.Sender.OnWant(Player, want, server.Service, "No service."); break;
-                    case TerrainTileReceived received: server.Sender.OnReceived(Player, received); break;
+                    case TerrainTileReceived received: server.Sender.OnReceived(Player, received, now); break;
                 }
             }
 

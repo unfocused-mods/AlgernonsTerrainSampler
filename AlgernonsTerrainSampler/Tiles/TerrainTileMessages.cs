@@ -23,10 +23,17 @@ internal static class TerrainTileProtocol
     public const int MaxKeysPerWant = 4096;
 
     /// <summary>
-    /// Most tiles the server sends a client before the client says it has them: the flow control that keeps a slow
+    /// Tiles the server sends any client before the client says it has them: the flow control that keeps a slow
     /// client's gameplay packets from queuing behind tile data, and the server's memory from growing with its backlog.
+    /// Every client starts with this, and none has less. See <see cref="TerrainTileWindow"/>.
     /// </summary>
     public const int WindowTiles = 2;
+
+    /// <summary>
+    /// The most for a client whose connection is seen to carry them quickly: at the usual tick, 90 tiles a second with
+    /// acknowledgements two ticks behind, and 60 with them four behind.
+    /// </summary>
+    public const int MostWindowTiles = 8;
 }
 
 /// <summary>Client to server, when its channel connects: which protocol it speaks.</summary>

@@ -162,7 +162,7 @@ public class TileHandoverTests(TilesOnDisk tiles) : IClassFixture<TilesOnDisk>
                 {
                     _ = player.Acknowledgements.Dequeue();
                     player.Unacknowledged--;
-                    this.Sender.OnReceived(player.Uid, next.Received);
+                    this.Sender.OnReceived(player.Uid, next.Received, (long)this.time);
                 }
 
                 if (player.DoneAt == 0 && this.Service.WantedBy(player.Uid) == 0 && this.Sender.Sending(player.Uid) == 0)
@@ -194,14 +194,16 @@ public class TileHandoverTests(TilesOnDisk tiles) : IClassFixture<TilesOnDisk>
     }
 
     [Fact]
-    public void Every_run_sends_what_the_window_has_room_for_thirty_a_second()
+    public void Every_run_sends_tiles_sixty_a_second_or_more()
     {
         using Simulation server = new(tiles);
         Player player = server.Join("p", tiles.Keys, null);
         server.RunUntilDone();
 
         Assert.Equal(tiles.Keys, player.Had); // Each once, the most urgent first.
-        Assert.True(Simulation.Rate(player) >= 28, $"{Simulation.Rate(player):0.0} a second; sent by run {string.Join(' ', server.SentByRun)}");
+        Assert.True(Simulation.Rate(player) >= 60, $"{Simulation.Rate(player):0.0} a second; sent by run {string.Join(' ', server.SentByRun)}");
+        Assert.All(server.SentByRun, sent => Assert.True(sent <= TerrainTileSender.TilesPerTick));
+        Assert.DoesNotContain(0, server.InFullFlow().Skip(25)); // Once the window has grown.
     }
 
     [Fact]
@@ -248,6 +250,40 @@ public class TileHandoverTests(TilesOnDisk tiles) : IClassFixture<TilesOnDisk>
         Assert.True(rate >= oldRate * 0.99, $"{rate:0.0} a second against {oldRate:0.0}");
     }
 
+    [Theory]
+    [InlineData(10, 20, 18)]
+    [InlineData(20, 40, 25)]
+    [InlineData(50, 20, 45)]
+    [InlineData(100, 5, 60)]
+    [InlineData(1000, 1, 60)]
+    [InlineData(1000, 100, 38)]
+    public void On_a_faster_connection_tiles_go_faster_and_the_games_packets_wait_a_tenth_of_a_second_at_most(double megabits, double roundTrip, double atLeast)
+    {
+        using Simulation server = new(tiles);
+        Player player = server.Join("p", tiles.Keys, new Connection(megabits, roundTrip));
+        server.RunUntilDone();
+
+        Assert.Equal(tiles.Keys, player.Had);
+        Assert.True(Simulation.Rate(player) >= atLeast, $"{Simulation.Rate(player):0.0} a second, {player.MostUnacknowledged} at most on their way; sent by run {string.Join(' ', server.SentByRun)}");
+        Assert.InRange(player.MostUnacknowledged, TerrainTileProtocol.WindowTiles, TerrainTileProtocol.MostWindowTiles);
+
+        // A little over, for the tile that shows the window has grown too far.
+        Assert.True(player.LongestWait <= TerrainTileWindow.WaitMilliseconds * 1.4, $"{player.LongestWait:0} ms");
+    }
+
+    [Fact]
+    public void A_slow_player_keeps_its_window_beside_a_fast_one_and_neither_holds_the_other_up()
+    {
+        using Simulation server = new(tiles);
+        Player fast = server.Join("fast", tiles.Keys, new Connection(200, 10));
+        Player slow = server.Join("slow", tiles.Keys[..40], new Connection(1, 50));
+        server.RunUntilDone();
+
+        Assert.True(Simulation.Rate(fast) >= 55, $"{Simulation.Rate(fast):0.0} a second");
+        Assert.Equal(TerrainTileProtocol.WindowTiles, slow.MostUnacknowledged);
+        Assert.Equal(tiles.Keys[..40], slow.Had);
+    }
+
     [Fact]
     public void The_transfer_budget_is_the_same_bytes_a_second_at_every_tick()
     {
@@ -274,6 +310,48 @@ public class TileHandoverTests(TilesOnDisk tiles) : IClassFixture<TilesOnDisk>
         string line = Assert.Single(server.Log, text => text.Contains("a second"));
         Assert.Contains("sent client p 240 tiles", line);
         Assert.Contains("ms a tick on the server's main thread", line);
+    }
+
+    [Fact]
+    public void A_window_grows_only_as_far_as_it_was_filled_and_comes_down_within_six_tiles()
+    {
+        TerrainTileWindow window = new();
+        long now = 1000;
+        for (int i = 0; i < 100; i++)
+            window.Received(now, 0, now += 40); // Never more than one on its way: nothing learnt.
+
+        Assert.Equal(TerrainTileProtocol.WindowTiles, window.Tiles);
+        for (int i = 0; i < 100; i++)
+            window.Received(now - 40, 2, now += 1); // Quick, but only three at once.
+
+        Assert.InRange(window.Tiles, 3, 4);
+        for (int i = 0; i < 40; i++)
+            window.Received(now - 40, window.Tiles - 1, now += 1);
+
+        Assert.Equal(TerrainTileProtocol.MostWindowTiles, window.Tiles);
+
+        // The connection fills up: each tile now takes 300 ms.
+        for (int i = 0; i < 6; i++)
+            window.Received(now - 2000, window.Tiles - 1, now += 300);
+
+        Assert.Equal(TerrainTileProtocol.WindowTiles, window.Tiles);
+    }
+
+    [Fact]
+    public void A_client_that_stands_still_for_a_moment_has_its_window_back_soon()
+    {
+        TerrainTileWindow window = new();
+        long now = 1000;
+        for (int i = 0; i < 100; i++)
+            window.Received(now - 40, window.Tiles - 1, now += 2);
+
+        Assert.Equal(TerrainTileProtocol.MostWindowTiles, window.Tiles);
+        window.Received(now, 7, now += 3000);
+        Assert.InRange(window.Tiles, 6, TerrainTileProtocol.MostWindowTiles);
+        for (int i = 0; i < 7; i++)
+            window.Received(now - 3000, 7, now);
+
+        Assert.Equal(TerrainTileProtocol.MostWindowTiles, window.Tiles);
     }
 
     [Fact]

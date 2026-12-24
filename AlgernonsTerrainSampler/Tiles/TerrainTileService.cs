@@ -683,7 +683,7 @@ internal sealed class TerrainTileService : IDisposable
     // are picked out rather than all of them sorted. Good until the next call.
     private IEnumerable<(int Priority, Entry Entry)> MostUrgent(string owner, HashSet<TerrainTileKey> keys, int room, bool readable)
     {
-        if (room > TerrainTileProtocol.WindowTiles)
+        if (room > TerrainTileProtocol.MostWindowTiles)
             return keys.Select(key => (Priority: this.entries[key].Wanted[owner], this.entries[key])).OrderBy(pair => pair.Priority).ToArray();
 
         List<(int Priority, Entry Entry)> best = this.urgent;

@@ -47,7 +47,7 @@ public sealed partial class TerrainTileSystem
             .RegisterMessageType<TerrainTileReceived>()
             .SetMessageHandler<TerrainTileHello>(this.OnHello)
             .SetMessageHandler<TerrainTileWant>(this.OnWant)
-            .SetMessageHandler<TerrainTileReceived>((player, received) => this.sender!.OnReceived(player.PlayerUID, received));
+            .SetMessageHandler<TerrainTileReceived>((player, received) => this.sender!.OnReceived(player.PlayerUID, received, TerrainTileHandover.Now));
 
         this.sender = new TerrainTileSender(
             (uid, data) => this.SendTo(uid, data),
