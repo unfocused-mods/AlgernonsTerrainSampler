@@ -20,6 +20,12 @@ public class TerrainSamplerMod : ModSystem
 
     public bool WatershedsLoaded { get; private set; }
 
+    /// <summary>
+    /// Whether this version of Watersheds may be sampled from several threads at once: whether it has what its own worker
+    /// threads rely on for the same samples (<see cref="WatershedsThreads"/>). Known when the game runs.
+    /// </summary>
+    public bool WatershedsOnAnyThread { get; private set; }
+
     /// <summary>Whether Watersheds' detailed column sampler was found and is still in use.</summary>
     public bool WatershedsDetailedSampling => this.WatershedsLoaded && this.watershedsSampleColumnMethod != null && this.watershedsSampler != null;
 
@@ -128,6 +134,12 @@ public class TerrainSamplerMod : ModSystem
     {
         if (this.genMaps == null)
             return;
+
+        if (this.WatershedsOnAnyThread && !WatershedsThreads.SeparateClimateNoise(this.genMaps.WatershedsGenMaps))
+        {
+            this.WatershedsOnAnyThread = false;
+            this.serverAPI.Logger.Warning("AlgernonsTerrainSampler: this version of Watersheds has map generators the sampler does not know, so it is sampled on the main thread, slowly.");
+        }
 
         this.genMaps.Settle();
         if (this.genMaps.IsReady)
@@ -287,17 +299,22 @@ public class TerrainSamplerMod : ModSystem
     private bool TrySampleWatershedsColumn(WorldMapCoordinate worldCoordinate, bool rethrow, out TerrainColumnSample sample)
     {
         sample = default;
-        if (!this.WatershedsLoaded || this.watershedsSampleColumnMethod == null
-            || this.watershedsGenTerraInstance == null || this.watershedsSampler == null)
+
+        // Each read once: another thread's failure may take them away meanwhile.
+        MethodInfo method = this.watershedsSampleColumnMethod;
+        object instance = this.watershedsGenTerraInstance;
+        WatershedsSamplerCompatability sampler = this.watershedsSampler;
+        System.Func<object, int> erodedHeight = this.watershedsErodedHeight;
+        if (!this.WatershedsLoaded || method == null || instance == null || sampler == null)
             return false;
 
         try
         {
-            Type watershedsCoordinateType = this.watershedsSampleColumnMethod.GetParameters()[0].ParameterType;
+            Type watershedsCoordinateType = method.GetParameters()[0].ParameterType;
             object watershedsCoordinate = Activator.CreateInstance(watershedsCoordinateType, worldCoordinate.X, worldCoordinate.Z);
-            object sampleResult = WatershedsSeaFloor.Without(() => this.watershedsSampleColumnMethod.Invoke(this.watershedsGenTerraInstance, [watershedsCoordinate]));
-            sample = this.watershedsSampler.ReadSample(sampleResult);
-            int height = this.watershedsErodedHeight == null ? sample.Height : WatershedsSeaFloor.Without(() => this.watershedsErodedHeight(watershedsCoordinate));
+            object sampleResult = WatershedsSeaFloor.Without(() => method.Invoke(instance, [watershedsCoordinate]));
+            sample = sampler.ReadSample(sampleResult);
+            int height = erodedHeight == null ? sample.Height : WatershedsSeaFloor.Without(() => erodedHeight(watershedsCoordinate));
             sample = sample with { Height = this.FinishWatersheds(worldCoordinate, height) };
             return true;
         }
@@ -316,15 +333,17 @@ public class TerrainSamplerMod : ModSystem
 
     private int? SampleWatershedsHeight(WorldMapCoordinate worldCoordinate, bool rethrow)
     {
-        if (!this.WatershedsLoaded || this.watershedsGetHeightMethod == null || this.watershedsGenTerraInstance == null)
+        MethodInfo method = this.watershedsGetHeightMethod;
+        object instance = this.watershedsGenTerraInstance;
+        System.Func<object, int> erodedHeight = this.watershedsErodedHeight;
+        if (!this.WatershedsLoaded || method == null || instance == null)
             return null;
 
         try
         {
-            Type watershedsCoordinateType = this.watershedsGetHeightMethod.GetParameters()[0].ParameterType;
+            Type watershedsCoordinateType = method.GetParameters()[0].ParameterType;
             object watershedsCoordinate = Activator.CreateInstance(watershedsCoordinateType, worldCoordinate.X, worldCoordinate.Z);
-            object result = WatershedsSeaFloor.Without(() => this.watershedsErodedHeight?.Invoke(watershedsCoordinate)
-                    ?? this.watershedsGetHeightMethod.Invoke(this.watershedsGenTerraInstance, [watershedsCoordinate]));
+            object result = WatershedsSeaFloor.Without(() => erodedHeight?.Invoke(watershedsCoordinate) ?? method.Invoke(instance, [watershedsCoordinate]));
             return this.FinishWatersheds(worldCoordinate, (int)result);
         }
         catch (Exception ex) when (!rethrow)
@@ -372,7 +391,30 @@ public class TerrainSamplerMod : ModSystem
                     this.watershedsSampler = WatershedsSamplerCompatability.Setup(this.watershedsSampleColumnMethod.ReturnType);
 
                 this.WatershedsLoaded = true;
+                this.WatershedsOnAnyThread = WatershedsThreads.Safe(type.Assembly);
                 this.watershedsErodedHeight = WatershedsSeaFloor.ErodedHeight(this.watershedsGenTerraInstance);
+                try
+                {
+                    this.WatershedsOnAnyThread &= WatershedsThreads.GuardForests(type.Assembly);
+                }
+                catch (Exception ex)
+                {
+                    this.WatershedsOnAnyThread = false;
+                    this.serverAPI.Logger.Warning(
+                        "AlgernonsTerrainSampler: Watersheds' forest maps could not be kept apart from the samples, so it is sampled on the main thread, slowly. {0}", ex);
+                }
+
+                try
+                {
+                    if (!WatershedsSlopeSeed.Install(type.Assembly))
+                        this.serverAPI.Logger.Warning("AlgernonsTerrainSampler: this version of Watersheds seeds its erosion in a way the sampler does not know, so far terrain may have to be made again each time the world is opened.");
+                }
+                catch (Exception ex)
+                {
+                    this.serverAPI.Logger.Warning(
+                        "AlgernonsTerrainSampler: Watersheds' erosion could not be made the same each time the world is opened, so far terrain may have to be made again. {0}", ex);
+                }
+
                 try
                 {
                     WatershedsSeaFloor.Install(type.Assembly);
@@ -420,9 +462,12 @@ public class TerrainSamplerMod : ModSystem
         this.watershedsErodedHeight = null;
         this.watershedsSampler = null;
         this.WatershedsLoaded = false;
+        this.WatershedsOnAnyThread = false;
         this.watershedsRivers?.Dispose();
         this.watershedsRivers = null;
         WatershedsSeaFloor.Remove();
+        WatershedsSlopeSeed.Remove();
+        WatershedsThreads.Remove();
         Mapping.ThreadSafeRegionCache.Dispose();
         Terrain.TerrainGenerationLib.DisposeContextCache();
         base.Dispose();

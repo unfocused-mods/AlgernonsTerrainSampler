@@ -126,8 +126,10 @@ public static class Mapping
             int noiseSize = regionSize / mapScale;
 
             // A map layer keeps state while it generates, so one thread at a time; generators that share state (the
-            // climate and landform layers share a climate noise) share a lock.
+            // climate and landform layers share a climate noise) share a lock. The generator's own lock is taken inside that
+            // one: where it is the game's own instance, Watersheds' world generation and its workers use it under that lock.
             lock (generatorLock ?? mapGen)
+            lock (mapGen)
             {
                 map.Data = mapGen.GenLayer(
                     (regionCoordinate.X * noiseSize) - padding,

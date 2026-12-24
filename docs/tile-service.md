@@ -94,6 +94,25 @@ copy then generate the same test regions, and a generator whose type or maps dif
 when the world generator starts and again, finally, when the game starts running: after every mod's world generator
 has started and before the game's chunk threads and the tile service, so the game's generators are safe to call and a
 sample never mixes two generators. The server log says then which are followed, and that those are not thread safe.
+
+Watersheds is the exception. It makes the maps with generators of its own in vanilla's place and takes each one's lock
+whenever it uses it, from its world generation and from its own workers, and the sampler takes the same lock. Its climate
+and landform generators have a lock each and share one climate noise, though, so the sampler gives the landform generator
+a copy of that noise when the world generator starts: its answers depend on the place and the seed alone, so no map changes.
+And its world generation gives the forest and shrub generators a region's climate before it takes their lock, so a sample
+in between left the region with a forest grown from another region's climate. The sampler has it hold both locks for the
+whole region. With 5,000 regions made beside four threads that sampled others, 89 had a wrong shrub map without that and
+none with it.
+
+Two things about its erosion. The slopes behind it are read from places picked by a random generator seeded with .NET's
+`HashCode.Combine`, which is salted anew in every process: heights came out up to four blocks apart on 3 % of columns from one
+start to the next, in the land as in the samples, and the identity below changed with them, so the saved tiles were thrown
+away. The sampler puts a hash without the salt in its place, for the world generation too. And the slopes are worked out as
+for the world, dry sea floor and all, even when a sample asks for them: on a dry sea floor 123 of 3,200 samples were wrong
+without that and none with it. What is left is a block or two beside some streams, whose course depends on the order chunks
+are made in.
+
+The places forced to be land, which the copy of the ocean generator needs, are read from its list.
 `/terrainsampler mapcheck` compares the sampler's maps with the ones the world saved, region by region. A world
 generator started again while the game runs (`/wgen regen`) makes a new set and puts it in place whole.
 
@@ -147,8 +166,11 @@ refused. On a world type the sampler does not know (superflat), the service says
 - The service runs on every tick of the server, in this order: what was read and made since the last one goes to the
   sender, the sender sends, and then reads are started and tiles made for the room it has left ("How fast tiles are
   handed over", below).
-- With Watersheds, sampling stays on the main thread, a few milliseconds a tick, because nobody has checked whether
-  Watersheds is thread safe. Encoding and writing still run on a worker.
+- Watersheds is sampled on the workers like any other world, since 2.0.0-dev.5. Its own worker threads take the same
+  samples beside the world generation, so its parts are kept a thread each or locked, and the sampler takes the same locks.
+  A version without those parts is sampled on the main thread, a few milliseconds a tick, which comes to about ten tiles
+  a minute; `VS_RTX_WATERSHEDS_MAIN_THREAD=1` in the environment asks for that, to compare. Encoding and writing run on a
+  worker either way.
 
 ## The channel
 

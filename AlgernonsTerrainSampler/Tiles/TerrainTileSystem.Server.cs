@@ -141,9 +141,10 @@ public sealed partial class TerrainTileSystem
         int workers = this.config.Workers > 0 ? this.config.Workers
             : api.Server.IsDedicated ? 1 : Math.Clamp(Environment.ProcessorCount - 4, 1, 4);
 
-        // Watersheds has not been checked for thread safety, so with it the sampling stays on the main thread, a few
-        // milliseconds a tick. Encoding and writing still run on the workers.
-        bool mainThread = mod.WatershedsLoaded;
+        // Watersheds is sampled on the workers where its own workers do the same (WatershedsThreads). A version that has not
+        // what they rely on is sampled on the main thread, a few milliseconds a tick: about ten tiles a minute. Encoding and
+        // writing run on the workers either way.
+        bool mainThread = mod.WatershedsLoaded && !mod.WatershedsOnAnyThread;
         this.service = new TerrainTileService(
             api.WorldManager.MapSizeX,
             api.WorldManager.MapSizeZ,

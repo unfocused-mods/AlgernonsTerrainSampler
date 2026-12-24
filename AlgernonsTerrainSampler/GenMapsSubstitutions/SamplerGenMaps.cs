@@ -182,7 +182,7 @@ public sealed class SamplerGenMaps : ModSystem
         string[] followed = [.. Layers.Where(layer => set.FollowsGame[(int)layer]).Select(Name)];
         return followed.Length == 0
             ? "Every map generator is the sampler's own copy of vanilla's."
-            : $"Following the game's {string.Join(", ", followed)} generator{(followed.Length > 1 ? "s" : "")}, which a mod has changed (not thread safe); the rest are the sampler's own copies.";
+            : $"Following the game's {string.Join(", ", followed)} generator{(followed.Length > 1 ? "s" : "")}, which a mod has changed{(this.WatershedsGenMaps == null ? " (not thread safe)" : "")}; the rest are the sampler's own copies.";
     }
 
     /// <summary>
@@ -209,6 +209,10 @@ public sealed class SamplerGenMaps : ModSystem
     private void InitWorldGen()
     {
         ICoreServerAPI api = this.api!;
+
+        // Watersheds' generators have just been made, or made again (/wgen regen): its systems start before this one.
+        _ = WatershedsThreads.SeparateClimateNoise(this.WatershedsGenMaps);
+
         GeneratorSet set;
         try
         {
@@ -258,6 +262,18 @@ public sealed class SamplerGenMaps : ModSystem
         if (api == null || set.GameMaps == null)
             return;
 
+        if (set.Own[(int)Layer.Ocean] == null && RequiredLand(api, set.GameMaps) != null)
+        {
+            try
+            {
+                set.Own[(int)Layer.Ocean] = MakeOceanLayer(api, set.GameMaps);
+            }
+            catch (Exception ex)
+            {
+                api.Logger.Warning("AlgernonsTerrainSampler: the sampler's copy of the ocean map generator could not be made: {0}", ex);
+            }
+        }
+
         this.current = this.Choose(api, set.GameMaps, set.Own, log: true);
     }
 
@@ -289,11 +305,9 @@ public sealed class SamplerGenMaps : ModSystem
         // GenMaps.upheavelCommonness is the world configuration's, read by GenMaps.initWorldGen just before.
         Make(Layer.Upheaval, () => GenMaps.GetGeoUpheavelMapGen(seed + 873, TerraGenConfig.geoUpheavelMapScale));
 
-        // The game's own list of places forced to land: GenMaps and story structures fill it as the world generator
-        // starts, and the ocean layer reads it as it generates.
-        Make(Layer.Ocean, () => gameMaps.requireLandAt.Count == 0
-            ? throw new InvalidOperationException("vanilla's GenMaps forced no land at spawn")
-            : MakeOceanLayer(api, gameMaps));
+        // Where Watersheds makes the maps its list may not be filled yet; Settle tries again once every generator has started.
+        if (RequiredLand(api, gameMaps) != null || api.ModLoader.GetModSystem(WatershedsGenMapsType) == null)
+            Make(Layer.Ocean, () => MakeOceanLayer(api, gameMaps));
         Make(Layer.Forest, () => GenMaps.GetForestMapGen(seed + 2, TerraGenConfig.forestMapScale));
         Make(Layer.Shrub, () => GenMaps.GetForestMapGen(seed + 109, TerraGenConfig.shrubMapScale));
 
@@ -307,16 +321,36 @@ public sealed class SamplerGenMaps : ModSystem
         return own;
     }
 
-    /// <summary>A copy of the game's ocean generator, reading the game's own list of places forced to be land.</summary>
+    /// <summary>
+    /// The world's own list of places forced to be land, or null when nothing is in it: every world has land at its spawn.
+    /// GenMaps and story structures fill it as the world generator starts, and the ocean layer reads it as it generates.
+    /// Where Watersheds makes the maps in vanilla's place, vanilla's list stays empty and Watersheds has one of its own.
+    /// </summary>
+    private static List<XZ>? RequiredLand(ICoreServerAPI api, GenMaps gameMaps)
+    {
+        if (gameMaps.requireLandAt.Count > 0)
+            return gameMaps.requireLandAt;
+
+        ModSystem? watersheds = api.ModLoader.GetModSystem(WatershedsGenMapsType);
+        return watersheds?.GetType().GetField("requireLandAt", BindingFlags.Public | BindingFlags.Instance)?.GetValue(watersheds) is List<XZ> { Count: > 0 } theirs
+            ? theirs
+            : null;
+    }
+
+    /// <summary>Watersheds' own map generators, which make the world in place of vanilla's; null without it.</summary>
+    internal ModSystem? WatershedsGenMaps => this.api?.ModLoader.GetModSystem(WatershedsGenMapsType);
+
+    /// <summary>A copy of the game's ocean generator, reading the world's own list of places forced to be land.</summary>
     internal static MapLayerBase MakeOceanLayer(ICoreServerAPI api, GenMaps gameMaps)
     {
+        List<XZ> requireLandAt = RequiredLand(api, gameMaps) ?? throw new InvalidOperationException("the world generator forced no land at spawn");
         ITreeAttribute config = api.WorldManager.SaveGame.WorldConfiguration;
         return GenMaps.GetOceanMapGen(
             WorldgenSeed.Of(api.WorldManager) + 1873,
             StringUtil.ToFloat(config.GetString("landcover", "1"), 1f),
             TerraGenConfig.oceanMapScale,
             StringUtil.ToFloat(config.GetString("oceanscale", "1"), 1f),
-            gameMaps.requireLandAt,
+            requireLandAt,
             GameVersion.IsLowerVersionThan(api.WorldManager.SaveGame.CreatedGameVersion, "1.20.0-pre.14"));
     }
 
@@ -338,9 +372,11 @@ public sealed class SamplerGenMaps : ModSystem
             if (log)
             {
                 api.Logger.Warning(
-                    "AlgernonsTerrainSampler: the game's {0} map generator {1}, so the sampler follows it as the world does. It is "
-                    + "the same instance the game's world generation uses, so sampling from other threads is not safe while "
-                    + "chunks are generated there.", Name(layer), why);
+                    "AlgernonsTerrainSampler: the game's {0} map generator {1}, so the sampler follows it as the world does. "
+                    + (this.WatershedsGenMaps != null
+                        ? "It is the same instance Watersheds' world generation uses, and is used under the same lock."
+                        : "It is the same instance the game's world generation uses, so sampling from other threads is not safe while "
+                            + "chunks are generated there."), Name(layer), why);
             }
         }
 

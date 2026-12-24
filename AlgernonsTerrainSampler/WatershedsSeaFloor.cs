@@ -12,11 +12,16 @@ namespace AlgernonsTerrainSampler;
 /// This leaves that step out of Watersheds' answers to this sampler, which then does it as the game does. Watersheds uses
 /// the same method to decide where its streams run, so it is only left out on a thread that is asking for a sample here:
 /// changing it for good would change the world.
+///
+/// Nor is it left out of the slopes Watersheds works out for the erosion of a sampled column: those go into a cache its
+/// world generation reads (<c>GenTerraSampler.SlopeCellCache</c>), so a slope made without the step could change the
+/// land generated there afterwards. They are made as the world's own, which is also what the sampled land will have.
 /// </summary>
 internal static class WatershedsSeaFloor
 {
     private const string HarmonyId = "algernonsterrainsampler.watersheds";
     private const string TypeName = "Watersheds.WorldGen.Terrain.TerrainGenerationLib";
+    private const string SlopeTypeName = "Watersheds.WorldGen.Terrain.MultiResolutionSlopeCalculator";
 
     [ThreadStatic]
     private static bool left;
@@ -34,7 +39,22 @@ internal static class WatershedsSeaFloor
         if (steps.Length != 2)
             throw new MissingMethodException(TypeName, "ApplySeaLevelRiseAdjustment");
 
+        // Versions without erosion have no such slopes. One that has them made another way must not be sampled without the
+        // step at all, so not finding the method is a failure.
+        Type slopes = watersheds.GetType(SlopeTypeName);
+        MethodInfo slope = slopes?.GetMethod("CalculateSlope", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
+        if (slopes != null && slope == null)
+            throw new MissingMethodException(SlopeTypeName, "CalculateSlope");
+
         Harmony patches = new(HarmonyId);
+        if (slope != null)
+        {
+            _ = patches.Patch(
+                slope,
+                prefix: new HarmonyMethod(typeof(WatershedsSeaFloor), nameof(BeforeSlope)),
+                finalizer: new HarmonyMethod(typeof(WatershedsSeaFloor), nameof(AfterSlope)));
+        }
+
         foreach (MethodInfo step in steps)
             _ = patches.Patch(step, prefix: new HarmonyMethod(typeof(WatershedsSeaFloor), nameof(LeaveOut)));
         harmony = patches;
@@ -79,6 +99,15 @@ internal static class WatershedsSeaFloor
             return (int)method.Invoke(genTerra, arguments);
         };
     }
+
+    private static void BeforeSlope(out bool __state)
+    {
+        __state = left;
+        left = false;
+    }
+
+    // A finalizer, so that it runs after an exception too.
+    private static void AfterSlope(bool __state) => left = __state;
 
     private static bool LeaveOut(int baseHeight, ref int __result)
     {
