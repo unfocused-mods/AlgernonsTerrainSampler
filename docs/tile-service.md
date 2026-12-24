@@ -115,7 +115,8 @@ starts (a client's own, when it next joins a server).
 
 The memory cache is the service's one budget: tiles made for a client that has no room for them yet wait in it, and if
 it needs the room they leave it and are read back from disk when the client is ready, made again only if the disk has
-dropped them too or there is no disk cache. Beyond it, the server holds at most three tiles' bytes for each client.
+dropped them too or there is no disk cache. Beyond it, the server holds at most three tiles' bytes for a client on a
+slow connection, and nine for any other.
 
 Files are written to a temporary and moved into place, outside the lock reads take, so a cache hit never waits behind a
 write; one that fails its checksum is deleted and sampled again; if the storage itself fails (at start, or five writes
@@ -143,6 +144,9 @@ refused. On a world type the sampler does not know (superflat), the service says
   never wait behind a tile being made.
 - With a disk cache, tiles are made ahead of what a client has room for, onto disk; without one, only as it has room.
 - A tile whose owners all left is finished and kept: it may be wanted again.
+- The service runs on every tick of the server, in this order: what was read and made since the last one goes to the
+  sender, the sender sends, and then reads are started and tiles made for the room it has left ("How fast tiles are
+  handed over", below).
 - With Watersheds, sampling stays on the main thread, a few milliseconds a tick, because nobody has checked whether
   Watersheds is thread safe. Encoding and writing still run on a worker.
 
@@ -152,7 +156,7 @@ Channel `algernonsterrainsampler`, protobuf messages, protocol 1. A tile's key n
 
 | Message | Direction | Carries |
 | --- | --- | --- |
-| `TerrainTileHello` | client to server | Its protocol |
+| `TerrainTileHello` | client to server | Its protocol, and since 2.0.0-dev.4 a random name for the process it runs in |
 | `TerrainTileStatus` | server to client | Available or why not, the identity, the limits; sent again to every client whenever the service goes off or comes back |
 | `TerrainTileWant` | client to server | Tiles to add, each with a priority, and tiles to drop; at most 4,096 keys a message |
 | `TerrainTileProgress` | server to client | Every five seconds while tiles wait: wanted, on their way, being made, waiting |
@@ -161,13 +165,90 @@ Channel `algernonsterrainsampler`, protobuf messages, protocol 1. A tile's key n
 | `TerrainTileRefused` | server to client | Tiles it will not send, many to a message, and the one reason for them all |
 
 The server keeps each client's wanted set while it is connected, so a want message changes it; asking again for a tile
-already wanted or on its way changes only its priority. Tile data and refusals go out under a byte budget per tick, all
+already wanted or on its way changes only its priority. Tile data and refusals go out under a byte budget, all
 clients together, round robin, refusals gathered by reason. Each client gets one tile finished before the next is
-started, and no more than two it has not acknowledged, so a slow client is never buried and its other packets wait
-behind two tiles at most. The server queues at most two more tiles for a client; the rest wait in the service, in its
+started, at most three started in a tick, and no more unacknowledged than its *window*: two for a slow client, so that it
+is never buried and its other packets wait behind two tiles at most, and up to eight for one whose connection is seen to
+carry them. The server queues at most as many again for a client; the rest wait in the service, in its
 memory cache or on disk, until the client has room, so a client that takes nothing costs the server a few hundred KiB.
 A tile made and still waiting counts against `MaxWantedTiles`. A client asks the server for at most that many at once
 and holds the rest itself, most urgent first, and assembles only tiles it asked for.
+
+### How fast tiles are handed over
+
+Up to 2.0.0-dev.3 every client had 15 tiles a second at most, single player included. The listener asked for 50 ms, and
+the game runs a listener on the first tick *more* than its interval after the last, so with ticks of 33 ms it ran on every
+second one. And each run started its reads before it sent, when the queue was still full from the run before: one run sent
+two tiles and started none, the next started two and sent none. The window of two would have been the next limit, at 30.
+
+Now the listener asks for 20 ms, which is every tick, and reads are started after the sending, for the room it made. The
+byte budget is counted by time, so `TransferKilobytesPerTick` is what it says, 20 times that a second, at any tick.
+
+| Client | Window | How its tiles go |
+| --- | --- | --- |
+| In the server's own process: single player, or the player who opened the world to others | 8 | Whole, as the service has them in memory, through the client's main-thread queue. Not over the channel, not copied, not counted in the byte budget |
+| Any other, to begin with and on a slow connection | 2 | In fragments over the channel, as before |
+| Any other, once its acknowledgements show the connection carries more | what it carries in 100 ms, from 2 to 8 | The same |
+
+**In one process.** The client's hello names its process and its copy of the mod by a random number made up as the mod was
+loaded. A server that finds its own number there is in that process. Over the channel a tile was copied six times, some
+250 KiB of garbage, for bytes both halves can read where they are.
+
+**The window of a remote client** (`TerrainTileWindow`). What the game sends a client waits behind tiles already in the
+socket, so the window is a time rather than a number: 100 ms of tiles, or two tiles where two take longer. How long the
+connection takes over a tile comes from when its acknowledgement and the one before it arrived. That can show a connection
+to be fast; it is only taken to be slow if the tile also took that much longer than the quickest yet, since a distant
+client's connection stands idle between tiles. The window grows by one at a time, only when it was full, and is back at
+two within six tiles of a connection filling up.
+
+**Versions.** The protocol is still 1. An older client sends no name and acknowledges tiles as it always did, so a newer
+server gives it a window by its connection. An older server skips the name and sends a newer client two tiles at a time.
+(The game turns off a client's copy whose version differs from the server's, so neither should be met.)
+
+**The switch.** `VS_RTX_TILE_HANDOVER=0` in the environment of the game or the server, read once, puts back everything
+above as it was in 2.0.0-dev.3: interval, order, window, single player over the channel. The server's log says so on the
+line "terrain tile service ready". It is for measuring one build both ways.
+
+**What to read.** Once a client that had 200 tiles or more waits for nothing, the server logs one line: how many, in how
+long, how many a second, whether within the process, the window, in how many ticks none was ready though one could have
+been sent, and what the service cost the server's main thread a tick, on average and at most. Many ticks with none ready
+mean that the disk or the sampling is the limit, few that the client or its connection is. `/terrainsampler tiles` has the
+ticks as well.
+
+**Measured** offline on 2026-12-25 (Ryzen 7 5800X3D, other builds running): both halves on threads of their own at the game's
+33 ms and 17 ms, 1,296 real step-2 tiles from a world's disk cache (26 KiB each), and VSPT's own code gathering and building
+289 regions from them.
+
+| | Fill | Tiles a second | Runs that sent nothing | Garbage, whole process | Whole-heap collections |
+| --- | --- | --- | --- | --- | --- |
+| 2.0.0-dev.3, single player | 86.8 s | 15.0 | 648 of 1,296 | 1,236 MiB | 31 |
+| This, switched off | 88.3 s | 14.7 | 652 of 1,300 | 597 MiB | 4 |
+| This, single player, three runs | 15.1, 16.3, 17.5 s | 87, 81, 76 | 1 to 6 of 440 | 472 to 506 MiB | 3 to 5 |
+| This, single player, the client at 20 frames a second | 17.8 s | 74 | 3 of 466 | 474 MiB | 5 |
+| This, two processes on one machine | 17.2 s | 77 | 14 of 474 | | |
+| dev.3's client with this server | 17.4 s | 76 | 22 of 482 | | |
+| This client with dev.3's server | 88.3 s | 14.7 | 649 of 1,297 | | |
+
+The service's part of a tick was 0.1 ms in single player and 0.4 ms over the socket. The garbage between dev.3 and this
+switched off is the 249 KiB buffer each tile was unpacked through, a large object, which now comes from a pool and is not
+behind the switch.
+
+By a clock of the tests' own, over modelled connections, with tiles of 41 KiB:
+
+| Connection | dev.3, tiles a second | Now | The longest a game packet waits, dev.3 | Now |
+| --- | --- | --- | --- | --- |
+| 1 Mbit/s, 10 ms there and back | 2.9 | 2.9 | 678 ms | 678 ms |
+| 5 Mbit/s, 20 ms | 13.0 | 13.9 | 136 ms | 136 ms |
+| 10 Mbit/s, 20 ms | 14.9 | 24.7 | 68 ms | 68 ms |
+| 20 Mbit/s, 40 ms | 14.9 | 45.3 | 34 ms | 69 ms |
+| 100 Mbit/s, 60 ms | 14.9 | 48.0 | 7 ms | 10 ms |
+| 1,000 Mbit/s, 100 ms | 10.0 | 38.5 | 1 ms | 1 ms |
+
+**What it does not help.** Tiles that have to be sampled first. A world seen for the first time by this version of the
+sampler is filled at the workers' pace, 10 to 18 tiles a second with four workers once they are warm (from the times of the
+files of six such fills on that machine), which is about what was handed over before.
+
+### What the game adds
 
 The game compresses every packet over 1,460 bytes again, tiles included, and the channel has no way to ask it not to. A
 client that acknowledges tiles it has not read can still have the game buffer sends to it at up to the byte budget's
@@ -192,7 +273,7 @@ which is on the same machine.
 | `Workers` | 0 | Sampling threads; 0 picks as above |
 | `DiskCacheMegabytes` | 1,024 | The server's disk cache, all worlds together; 0 turns it off |
 | `MemoryCacheMegabytes` | 64 | Encoded tiles kept in memory, those waiting for slow clients included: the server's one memory budget for tiles |
-| `TransferKilobytesPerTick` | 256 | Tile data sent per tick (20 a second), all clients together |
+| `TransferKilobytesPerTick` | 256 | Tile data sent in 50 ms, so 20 times this a second, all clients together. A client in the server's own process, as in single player, is not counted |
 | `CacheRevision` | 0 | Bump it to discard every cache, for a change the identity cannot see |
 | `ClientDiskCacheMegabytes` | 512 | A client's own cache of tiles from multiplayer servers |
 | `LogTileStats` | `false` | A line in the server log every minute while tiles are being made or sent |

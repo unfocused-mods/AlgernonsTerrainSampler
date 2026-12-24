@@ -6,7 +6,7 @@
     "Algernon"
   ],
   "description": "Provides terrain height, worldgen map-data and top rock sampling at any world coordinate without full chunk generation, and serves it to clients as cached tiles.",
-  "version": "2.0.0-dev.3",
+  "version": "2.0.0-dev.4",
   "dependencies": {
     "game": "1.22.0"
   },
