@@ -165,6 +165,10 @@ public static class ModuleCheck
             ? new(Result.Failed, "heights", string.Create(CultureInfo.InvariantCulture, $"{(answers[bad].Lowest < 1 ? answers[bad].Lowest : answers[bad].Highest)} at {Place(columns[bad])} is not between 1 and {most}"))
             : new(Result.Passed, "heights", string.Create(CultureInfo.InvariantCulture, $"from {answers.Min(a => a.Lowest)} to {answers.Max(a => a.Highest)}{(terrain is IReshapesLand ? ", made of a sea floor, a plain and a mountain in each place" : "")}")));
 
+        // Sea level in place of an exception is the guess the rules forbid, and nothing else here would show it.
+        if (terrain is IBuildsLand or ISamplesColumns && Array.TrueForAll(answers, answer => answer.Height == answers[0].Height))
+            findings.Add(new(Result.Warning, "one height for all", string.Create(CultureInfo.InvariantCulture, $"every column asked, far apart as they are, is {answers[0].Height} high: right only for a world that flat")));
+
         if (terrain is ISamplesColumns)
         {
             int two = Array.FindIndex(answers, answer => answer.Whole is { } whole && whole.Height != answer.Height);

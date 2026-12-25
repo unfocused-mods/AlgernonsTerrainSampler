@@ -35,7 +35,7 @@ internal sealed class RiversExtended
         this.reach = Math.Max(
             (double)settings.ShoreSmoothing.WidthBlocks + Math.Max(0.0, (double)settings.ShoreSmoothing.WidthNoiseAmplitudeBlocks),
             (double)settings.PlainBankDepression.WidthBlocks + Math.Max(0.0, (double)settings.PlainBankDepression.WidthNoiseAmplitudeBlocks));
-        this.Fingerprint = mod.GetName().Name + mod.GetName().Version + JsonSerializer.Serialize(config, config.GetType());
+        this.Fingerprint = mod.GetName().Name + Modules.ModuleWorld.VersionOf(api, mod) + JsonSerializer.Serialize(config, config.GetType());
         this.column = new(() => new StandInColumn(api.WorldManager.MapSizeY));
 
         MethodInfo Method(string type, string name)

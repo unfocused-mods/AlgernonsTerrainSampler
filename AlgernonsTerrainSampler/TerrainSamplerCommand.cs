@@ -225,12 +225,19 @@ public class TerrainSamplerCommand(TerrainSamplerMod mod)
         if (running == null)
             return TextCommandResult.Error("The sampler has not started.");
 
+        TerrainModules modules = args.Caller.Entity?.Api.ModLoader.GetModSystem<TerrainModules>();
         StringBuilder sb = new();
+        if (modules?.UnknownLandMaker is { } maker && !running.Unknown.Contains(maker))
+            _ = sb.AppendLine($"{maker}: builds the land in the game's place, and there is no module for it, so this world cannot be sampled.");
         foreach (string name in running.Unknown)
             _ = sb.AppendLine($"{name}: not a version the sampler knows (see the server log), so this world cannot be sampled.");
         foreach ((string name, WorldTerrain terrain) in running.All)
             _ = sb.AppendLine($"{name}: {RunningModules.PartsOf(terrain)}{(terrain.AnyThread ? "" : ", on the main thread only")} ({terrain.Fingerprint})");
-        return TextCommandResult.Success(sb.Length == 0 ? "No terrain mod that needs following: the land is made by the game's own generators." : sb.ToString());
+        if (sb.Length == 0)
+            _ = sb.AppendLine("No terrain mod that needs following: the land is made by the game's own generators.");
+        if (modules?.PatchersOfGenTerra is { Count: > 0 } patchers)
+            _ = sb.AppendLine($"The game's generator is patched by {string.Join(", ", patchers)}. If one of them changes the land by it and is not in the list above, the samples are wrong there.");
+        return TextCommandResult.Success(sb.ToString());
     }
 
     /// <summary>The sampled heights against those of the generated chunks round the caller.</summary>
@@ -245,9 +252,10 @@ public class TerrainSamplerCommand(TerrainSamplerMod mod)
         {
             WorldCheck.Heights heights = WorldCheck.CompareHeights(
                 (ICoreServerAPI)args.Caller.Entity.Api,
-                (x, z) => mod.SampleColumnOrThrow(new WorldMapCoordinate(x, z)).Height,
+                (x, z) => mod.SampleColumnOrThrow(new WorldMapCoordinate(x, z), evenUnknownLand: true).Height,
                 WorldCheck.Around((int)position.X / Mapping.CHUNK_SIZE, (int)position.Z / Mapping.CHUNK_SIZE, radius));
-            return TextCommandResult.Success($"Sampled heights against the world's, {heights}.");
+            string unknown = args.Caller.Entity.Api.ModLoader.GetModSystem<TerrainModules>().UnknownLandMaker;
+            return TextCommandResult.Success($"Sampled heights against the world's, {heights}. Where a cave has taken the ground away the sampler is too high, as it should be.{(unknown == null ? "" : $" The sampler cannot follow {unknown}, so these are the heights without it, and nothing uses them.")}");
         }
         catch (Exception ex)
         {

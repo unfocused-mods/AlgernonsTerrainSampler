@@ -11,6 +11,15 @@ using Vintagestory.ServerMods;
 namespace AlgernonsTerrainSampler.Modules;
 
 /// <summary>
+/// The part of a mod that has taken <c>GenTerra</c>'s place and leaves this world to it all the same: nobody need look for who
+/// builds the land behind it, but another mod before it may.
+/// </summary>
+internal interface ILeavesTheLand
+{
+    Assembly Mod { get; }
+}
+
+/// <summary>
 /// Which mod builds this world's land. A mod that builds it in place of vanilla's <c>GenTerra</c>, or over it, and that
 /// the sampler does not know, would have every sample wrong; it is better to say so than to draw a world that is not there.
 /// </summary>
@@ -33,7 +42,7 @@ internal static class LandMakers
         if (modules.KnowTheLand)
             return null;
 
-        List<ChunkColumnGenerationDelegate>? handlers = api.Event.GetRegisteredWorldGenHandlers("standard")?.OnChunkColumnGen[(int)EnumWorldGenPass.Terrain];
+        List<ChunkColumnGenerationDelegate>? handlers = api.Event?.GetRegisteredWorldGenHandlers("standard")?.OnChunkColumnGen[(int)EnumWorldGenPass.Terrain];
         if (handlers == null)
             return null;
 
@@ -43,11 +52,25 @@ internal static class LandMakers
 
         // Whoever comes first builds the land; the rest dress it.
         Type? first = makers.FirstOrDefault(maker => maker.Assembly != typeof(GenTerra).Assembly);
-        return first == null ? "a mod" : NameOf(first);
+        ILeavesTheLand[] leave = [.. modules.All.Select(module => module.Terrain).OfType<ILeavesTheLand>()];
+        if (first == null ? leave.Length > 0 : leave.Any(terrain => terrain.Mod == first.Assembly))
+            return null;
 
-        string NameOf(Type type)
-            => api.ModLoader.Mods.FirstOrDefault(m => m.Systems.Any(system => system.GetType().Assembly == type.Assembly))?.Info?.Name ?? type.Assembly.GetName().Name ?? "a mod";
+        return first == null ? "a mod" : NameOf(api, first.Assembly);
     }
+
+    private static string NameOf(ICoreServerAPI api, Assembly mod)
+        => api.ModLoader.Mods.FirstOrDefault(m => m.Systems.Any(system => system.GetType().Assembly == mod))?.Info?.Name ?? mod.GetName().Name ?? "a mod";
+
+    /// <summary>
+    /// The mods that have patched <c>GenTerra</c>. Whether they change the land by it nobody can tell from here, so this is only
+    /// said to whoever asks.
+    /// </summary>
+    public static string[] Patchers(ICoreServerAPI api)
+        => [.. AccessTools.GetDeclaredMethods(typeof(GenTerra)).Select(Harmony.GetPatchInfo).Where(patches => patches != null)
+            .SelectMany(patches => (IEnumerable<Patch>)[.. patches.Prefixes, .. patches.Postfixes, .. patches.Transpilers, .. patches.Finalizers])
+            .Select(patch => patch.PatchMethod.DeclaringType?.Assembly).OfType<Assembly>().Distinct()
+            .Where(mod => mod != typeof(LandMakers).Assembly).Select(mod => NameOf(api, mod)).Order(StringComparer.OrdinalIgnoreCase)];
 
     private static bool AnsweredByAnother()
     {

@@ -131,7 +131,7 @@ internal sealed class WatershedsTerrain : WorldTerrain, ISamplesColumns, IMakesM
         this.anyThread = found.AnyThread;
         this.maps = world.FindSystem("Watersheds.WorldGen.GenMapsReplacement.WatershedsGenMaps");
         this.forced = WatershedsForcedPlaces.TryCreate(this.maps);
-        this.version = $"watersheds {world.FindMod("watersheds")?.Info.Version}{(found.Column == null ? " heights only" : "")}";
+        this.version = $"watersheds {world.FindMod("watersheds")?.Info.Version}{(found.Column == null ? " heights only" : "")} {Rivers.RiverTerrain.IdentityOfRivers(world.Api)}";
         if (this.forced == null)
             world.Warn("this version forces the land at story structures in a way the sampler does not know, so the maps near them are not the world's; the heights are.");
 

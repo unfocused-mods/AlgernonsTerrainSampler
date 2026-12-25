@@ -1,6 +1,8 @@
+using System.Reflection;
 using AlgernonsTerrainSampler.Modules;
 using Vintagestory.API.Common;
 using Vintagestory.API.Datastructures;
+using Vintagestory.API.MathTools;
 using Vintagestory.API.Server;
 using Vintagestory.ServerMods;
 
@@ -12,7 +14,7 @@ public class TerrainModulesTests
     private readonly List<string> log = [];
 
     // A server with no mods and no world generation: enough to register and open modules on.
-    private ICoreServerAPI Server()
+    private ICoreServerAPI Server(ChunkColumnGenerationDelegate? builder = null)
     {
         ILogger logger = StandIn.Of<ILogger>((name, args) =>
         {
@@ -31,8 +33,16 @@ public class TerrainModulesTests
         {
             "get_Logger" => logger,
             "get_ModLoader" => mods,
+            "get_Event" when builder != null => StandIn.Of<IServerEventAPI>((_, _) => StandIn.Of<IWorldGenHandler>((_, _) => Handlers(builder))),
             _ => null,
         });
+    }
+
+    private static List<ChunkColumnGenerationDelegate>[] Handlers(ChunkColumnGenerationDelegate builder)
+    {
+        List<ChunkColumnGenerationDelegate>[] passes = [.. Enumerable.Range(0, (int)EnumWorldGenPass.Done + 1).Select(_ => new List<ChunkColumnGenerationDelegate>())];
+        passes[(int)EnumWorldGenPass.Terrain].Add(builder);
+        return passes;
     }
 
     private TerrainModules Started()
@@ -214,6 +224,59 @@ public class TerrainModulesTests
 
         // Hills on land that a mod has made are what the part is for.
         Assert.Empty(new RunningModules([("Mine", new Land()), ("Hills", new Raised()), ("Painter", new Painter("1"))], [], null).Unknown);
+    }
+
+    private sealed class Maps : WorldTerrain, IMakesMaps
+    {
+        public override string Fingerprint => "maps";
+
+        public MapLayerBase? Generator(RegionMapKind kind) => null;
+
+        public List<XZ>? RequiredLand => null;
+    }
+
+    // Far terrain is made of what the first of two says: where nobody knows whether that is the land, none is better.
+    [Fact]
+    public void Two_that_want_the_same_deep_part_leave_the_land_unknown()
+    {
+        Assert.Equal(["Second"], new RunningModules([("First", new Lowered()), ("Second", new Lowered())], [], null).Unknown);
+        Assert.Equal(["Second"], new RunningModules([("First", new Maps()), ("Second", new Maps())], [], null).Unknown);
+        Assert.Empty(new RunningModules([("First", new Maps()), ("Second", new Lowered()), ("Whole", new Whole())], [], null).Unknown);
+    }
+
+    // A mod that has taken GenTerra's place, and one that comes before it.
+    private sealed class Aside(Assembly mod) : WorldTerrain, ILeavesTheLand
+    {
+        public Assembly Mod => mod;
+
+        public override string Fingerprint => "aside";
+
+        public override bool KnowsTheLand => true;
+    }
+
+    [Fact]
+    public void A_mod_that_leaves_this_world_to_the_game_does_not_answer_for_one_that_does_not()
+    {
+        ICoreServerAPI server = this.Server(_ => { });   // built by this assembly
+        RunningModules Running(Assembly mod) => new([("Aside", new Aside(mod))], [], null);
+
+        Assert.Null(LandMakers.Unknown(server, Running(typeof(TerrainModulesTests).Assembly)));
+        Assert.NotNull(LandMakers.Unknown(server, Running(typeof(string).Assembly)));
+        Assert.Null(LandMakers.Unknown(this.Server(), Running(typeof(string).Assembly)));   // nobody else builds it
+    }
+
+    [Fact]
+    public void Whose_land_is_unknown_and_who_needs_the_main_thread_is_known_once_the_world_has_settled()
+    {
+        TerrainModules modules = this.Started();
+        modules.Register(new Module("Broken", () => throw new MissingMemberException("it has no Height")));
+        modules.Register(new Module("Slow", () => new Land("1", anyThread: false)));
+        modules.BeforeGenerators();
+        _ = modules.Open();
+        modules.Settled();
+
+        Assert.Equal("Broken", modules.UnknownLandMaker);
+        Assert.Equal("Slow", modules.OnlyOnMainThread);
     }
 
     private sealed class Trouble(bool settling, bool disposing) : WorldTerrain, IPaintsMaps

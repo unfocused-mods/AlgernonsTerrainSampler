@@ -79,7 +79,8 @@ public static class Mapping
             if (mapGen == null)
                 throw new ArgumentNullException(nameof(mapGen), $"Map generator for '{mapType}' is null.");
 
-            object masterKey = (mapType, regionCoordinate.X, regionCoordinate.Z, mapGen.GetType());
+            // The generator itself, not its type: a map that one of before is still making must not answer for the one after it.
+            object masterKey = (mapType, regionCoordinate.X, regionCoordinate.Z, mapGen);
 
             try
             {
@@ -163,6 +164,7 @@ public static class Mapping
         private const int LockStripeCount = 64;
 
         private readonly MemoryCache cache;
+        private int cleared;
         private readonly object[] locks = [.. Enumerable.Range(0, LockStripeCount).Select(_ => new object())];
 
         public RegionCache(int regionsKept)
@@ -181,8 +183,13 @@ public static class Mapping
                 if (this.cache.TryGetValue(key, out value))
                     return value;
 
+                int before = Volatile.Read(ref this.cleared);
                 value = make();
                 _ = this.cache.Set(key, value, new MemoryCacheEntryOptions { Size = 1 });
+
+                // Cleared meanwhile, it is made of what there was before: for whoever asked, and for nobody after.
+                if (Volatile.Read(ref this.cleared) != before)
+                    this.cache.Remove(key);
                 return value;
             }
         }
@@ -191,7 +198,11 @@ public static class Mapping
         public int Count => this.cache.Count;
 
         /// <summary>Drops every region.</summary>
-        public void Clear() => this.cache.Compact(1.0);
+        public void Clear()
+        {
+            _ = Interlocked.Increment(ref this.cleared);
+            this.cache.Compact(1.0);
+        }
 
         public void Dispose() => this.cache.Dispose();
     }

@@ -4,6 +4,8 @@ Refer to https://mods.vintagestory.at/algernonsterrainsampler for info about thi
 
 - `TerrainSamplerMod.SampleColumn` and `GetBlockColumnHeight`: a column's terrain height, climate, rainfall,
   temperature, forest and shrub density, anywhere in the world, without generating the chunk. Server side.
+  They always answer, with sea level where they cannot. If you keep what you are given, or draw it, call
+  `SampleColumnOrThrow` (since 2.0.0), which says so instead, a world with a terrain mod it cannot follow included.
   `SampleColumnWithTopRock` (since 2.0.0) adds the column's top rock (`TerrainColumnSample.TopRock`, the block code of
   the rock under its soil, from vanilla's rock strata).
 - The terrain tile service (since 2.0.0): the same samples as fixed tiles, made once on the server, cached in memory
@@ -30,8 +32,10 @@ module of its own in `AlgernonsTerrainSampler/Supported/`:
 | Wilderlands Old World | All but a few sea floors, by up to 4 blocks |
 | Terra Loom, VS Terrain Diffusion | They put their own heights in the sampler's answers |
 
-A mod that builds the land in some other way and is not known here is named in the log, and
-the tile service is off in its worlds: no terrain is better than terrain that is not there.
+A mod that takes the game's generator out, builds the land in some other way and is not known here is named in the log, and
+the tile service is off in its worlds: no terrain is better than terrain that is not there. One that patches the game's
+generator, or changes the land after it, cannot be told from a mod that does something harmless there, and the samples are
+wrong where it changes the land. `/terrainsampler modules` lists who has patched it.
 
 **Your mod is not here, or you want to support it better yourself?** [docs/modules.md](docs/modules.md) is the guide: what a
 module is, how to write one in your own mod or in this repository, and how to test it against a real world.
@@ -49,7 +53,7 @@ together) and its bandwidth (docs/tile-service.md, "Settings"). `/terrainsampler
 
 You'll need to create a file called "Directory.Build.props" to link the project to your Vintage Story folder.
 
-Copypaste this into it and put in your VS directory:
+Copypaste this into it and put it in this repository's root folder (git leaves it alone):
 
 ```xml
 <Project>

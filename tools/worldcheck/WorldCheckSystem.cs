@@ -88,6 +88,15 @@ public sealed class WorldCheckSystem : ModSystem
             this.Log($"{name}: NOT followed; the log says why, further up");
         }
 
+        if (modules.UnknownLandMaker is { } maker && !modules.NotFollowed.Contains(maker))
+        {
+            good = false;
+            this.Log($"{maker}: builds the land in the game's place, and there is no module for it. The heights below are without it.");
+        }
+
+        if (modules.PatchersOfGenTerra is { Count: > 0 } patchers)
+            this.Log($"the game's generator is patched by {string.Join(", ", patchers)}");
+
         foreach ((string name, WorldTerrain terrain) in modules.Followed)
         {
             this.Log($"{name}: {TerrainModules.Describe(terrain)}");
@@ -100,8 +109,8 @@ public sealed class WorldCheckSystem : ModSystem
 
         foreach ((string name, (int X, int Z)[] chunks) in this.squares)
         {
-            WorldCheck.Heights heights = WorldCheck.CompareHeights(this.api, (x, z) => sampler.SampleColumnOrThrow(new WorldMapCoordinate(x, z)).Height, chunks, this.OpenedByCaves);
-            WorldCheck.Rocks rocks = WorldCheck.CompareRocks(this.api, (x, z) => sampler.SampleColumnOrThrow(new WorldMapCoordinate(x, z)).TopRock, chunks);
+            WorldCheck.Heights heights = WorldCheck.CompareHeights(this.api, (x, z) => sampler.SampleColumnOrThrow(new WorldMapCoordinate(x, z), evenUnknownLand: true).Height, chunks, this.OpenedByCaves);
+            WorldCheck.Rocks rocks = WorldCheck.CompareRocks(this.api, (x, z) => sampler.SampleColumnOrThrow(new WorldMapCoordinate(x, z), evenUnknownLand: true).TopRock, chunks);
             good &= heights.Good && rocks.Good;
             this.Log($"{name}: heights: {heights}");
             this.Log($"{name}: top rock: {rocks}");
@@ -142,7 +151,7 @@ public sealed class WorldCheckSystem : ModSystem
                 for (int at = 0; at < heights.Length; at++)
                 {
                     int x = (cx * GlobalConstants.ChunkSize) + (at % GlobalConstants.ChunkSize), z = (cz * GlobalConstants.ChunkSize) + (at / GlobalConstants.ChunkSize);
-                    to.WriteLine(string.Create(CultureInfo.InvariantCulture, $"{name},{x},{z},{sampler.SampleColumnOrThrow(new WorldMapCoordinate(x, z)).Height},{heights[at]},{(this.OpenedByCaves(x, z) ? 1 : 0)}"));
+                    to.WriteLine(string.Create(CultureInfo.InvariantCulture, $"{name},{x},{z},{sampler.SampleColumnOrThrow(new WorldMapCoordinate(x, z), evenUnknownLand: true).Height},{heights[at]},{(this.OpenedByCaves(x, z) ? 1 : 0)}"));
                 }
             }
         }

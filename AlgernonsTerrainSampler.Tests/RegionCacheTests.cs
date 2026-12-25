@@ -36,4 +36,17 @@ public class RegionCacheTests
         cache.Clear();
         Assert.Equal(0, cache.Count);
     }
+
+    // The world's generators are started anew while a region is being made of the ones before.
+    [Fact]
+    public void A_region_that_was_being_made_as_it_was_cleared_is_not_kept()
+    {
+        using Mapping.RegionCache<string> cache = new(16);
+        Assert.Equal("before", cache.GetOrAdd(1, 1, () =>
+        {
+            cache.Clear();
+            return "before";
+        }));
+        Assert.Equal("after", cache.GetOrAdd(1, 1, () => "after"));
+    }
 }

@@ -24,7 +24,7 @@ internal sealed class EarthModule : TerrainModule
         // It only builds worlds made as its own, though it stands in GenTerra's place in every world.
         object? settings = Value(core, "Params");
         if (settings == null || Value(settings, "Enabled") is not true)
-            return new Idle("earth " + core.Mod.Info.Version);
+            return new Idle("earth " + core.Mod.Info.Version, core.GetType().Assembly);
 
         EarthTerrain terrain = new(world.Api, core, ModuleWorld.Need(core.GetType().GetProperty("Model", Any)?.GetValue(core), "Model"));
         _ = terrain.Height(world.MapSizeX / 2, world.MapSizeZ / 2);
@@ -34,8 +34,10 @@ internal sealed class EarthModule : TerrainModule
     }
 
     /// <summary>The mod in a world that is not one of its own, which it leaves to the game.</summary>
-    private sealed class Idle(string fingerprint) : WorldTerrain
+    private sealed class Idle(string fingerprint, Assembly mod) : WorldTerrain, ILeavesTheLand
     {
+        public Assembly Mod => mod;
+
         public override string Fingerprint => fingerprint;
 
         public override bool KnowsTheLand => true;

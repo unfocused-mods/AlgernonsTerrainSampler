@@ -3,6 +3,7 @@ using System.Threading;
 using AlgernonsTerrainSampler.GenMapsSubstitutions;
 using AlgernonsTerrainSampler.Modules;
 using Vintagestory.API.Common;
+using Vintagestory.API.Config;
 using Vintagestory.API.Server;
 using Vintagestory.ServerMods;
 
@@ -43,6 +44,9 @@ public class TerrainSamplerMod : ModSystem
 
     // Top rock failures logged so far: the first with its stack trace, then a count now and then, never one per sample.
     private int rockFailures;
+
+    // Whether it has been said that a column was given as sea level because it could not be sampled.
+    private int saidSeaLevel;
 
     public override bool ShouldLoad(EnumAppSide side) => side == EnumAppSide.Server;
 
@@ -139,20 +143,27 @@ public class TerrainSamplerMod : ModSystem
     }
 
     // Every mod's world generator has started, and the game's chunk threads have not: the generators are settled here,
-    // once, before the tile service starts sampling (SamplerGenMaps).
+    // once, before the tile service starts sampling (SamplerGenMaps). The game would not start a server in which this throws.
     private void OnRunGame()
     {
         if (this.genMaps == null)
             return;
 
-        this.modules.Settled();
+        try
+        {
+            this.modules.Settled();
 
-        // A mod with a sampler of its own weighs the landforms of every column with the game's code.
-        if (Terrain.LandformWeights.Settle() && this.modules.Running.Columns != null)
-            Terrain.LandformWeights.AnswerForTheGame();
-        this.genMaps.Settle();
-        if (this.genMaps.IsReady)
-            this.serverAPI.Logger.Notification("AlgernonsTerrainSampler: {0}", this.genMaps.Describe());
+            // A mod with a sampler of its own weighs the landforms of every column with the game's code.
+            if (Terrain.LandformWeights.Settle() && this.modules.Running.Columns != null)
+                Terrain.LandformWeights.AnswerForTheGame();
+            this.genMaps.Settle();
+            if (this.genMaps.IsReady)
+                this.serverAPI.Logger.Notification("AlgernonsTerrainSampler: {0}", this.genMaps.Describe());
+        }
+        catch (Exception ex)
+        {
+            this.serverAPI.Logger.Error("AlgernonsTerrainSampler: the sampler could not be made ready for this world, so no far terrain is made of it. The server runs on without: {0}", ex);
+        }
     }
 
     /// <summary>
@@ -175,15 +186,26 @@ public class TerrainSamplerMod : ModSystem
         {
             return this.GenTerra.GetBlockColumnHeight(worldCoordinate);
         }
-        catch (Exception)
+        catch (Exception ex)
         {
+            this.SayOnce(worldCoordinate, ex);
             return TerraGenConfig.seaLevel;
         }
+    }
+
+    // Sea level in place of an answer would be a riddle to whoever sees it. Said once, and only of a world that can be sampled.
+    private void SayOnce(WorldMapCoordinate at, Exception ex)
+    {
+        if (this.GenTerra?.IsReady == true && Interlocked.Exchange(ref this.saidSeaLevel, 1) == 0)
+            this.serverAPI?.Logger.Warning("AlgernonsTerrainSampler: the column at {0}, {1} could not be sampled and was given as sea level. More of them are not logged: {2}", at.X, at.Z, ex);
     }
 
     /// <summary>
     /// Samples terrain height and worldgen map data at the specified world coordinate.
     /// Where a mod has a sampler of its own, as Watersheds does, that is asked.
+    /// A column that cannot be sampled is given as sea level; anything that keeps samples must use
+    /// <see cref="SampleColumnOrThrow"/>. It may be called from any thread, but for a world in which
+    /// <see cref="TerrainModules.OnlyOnMainThread"/> names a mod.
     /// <see cref="TerrainColumnSample.TopRock"/> is left empty, as it was before 2.0.0; <see cref="SampleColumnWithTopRock(int, int)"/>
     /// adds it, at the cost of the rock strata.
     /// </summary>
@@ -205,8 +227,9 @@ public class TerrainSamplerMod : ModSystem
         {
             return heightOverride is { } height ? this.GenTerra.SampleColumn(worldCoordinate, height) : this.GenTerra.SampleColumn(worldCoordinate);
         }
-        catch (Exception)
+        catch (Exception ex)
         {
+            this.SayOnce(worldCoordinate, ex);
             return new TerrainColumnSample { Height = heightOverride ?? TerraGenConfig.seaLevel };
         }
     }
@@ -260,16 +283,34 @@ public class TerrainSamplerMod : ModSystem
 
     /// <summary>
     /// <see cref="SampleColumnWithTopRock(WorldMapCoordinate)"/> without its fallbacks: a failure throws rather than
-    /// answering sea level or no rock, and so does a mod's own sampler that has failed since the world started, or a world
-    /// whose generators were started anew and make other land now. Anything that keeps samples, such as the tile cache, must
-    /// use this, or one bad moment becomes flat ground for good.
+    /// answering sea level or no rock. So does a world whose land a mod makes that the sampler cannot follow, a mod's own
+    /// sampler that has failed since the world started, a world whose generators are starting, or were started anew and make
+    /// other land now, and a call from another thread than the server's own where a mod can only be asked on that one
+    /// (<see cref="TerrainModules.OnlyOnMainThread"/>). Anything that keeps samples, such as the tile cache, must use this,
+    /// or one bad moment becomes flat ground for good.
     /// </summary>
-    public TerrainColumnSample SampleColumnOrThrow(WorldMapCoordinate worldCoordinate)
+    /// <param name="worldCoordinate">The column.</param>
+    /// <param name="evenUnknownLand">Answers for a world with a mod the sampler cannot follow too, as if the mod were not there: only to show how far that is from the world.</param>
+    public TerrainColumnSample SampleColumnOrThrow(WorldMapCoordinate worldCoordinate, bool evenUnknownLand = false)
     {
         TerrainSamplerGenTerra genTerra = this.GenTerra ?? throw new InvalidOperationException("The terrain sampler has not started.");
+        SamplerGenMaps maps = this.genMaps;
+        int starts = maps?.Starts ?? 0;
+        if (maps?.IsSettled != true)
+            throw new InvalidOperationException("The world's generators are still starting.");
         if (this.modules?.NotAsStarted is { } changed)
             throw new InvalidOperationException($"This world's land is not kept any more: {changed}. Restart the server to sample again.");
+        if (!evenUnknownLand && this.modules?.UnknownLandMaker is { } maker)
+            throw new InvalidOperationException($"This world's terrain is not one the sampler knows: {maker} has a part in the land that it cannot follow.");
+        if (this.modules?.OnlyOnMainThread is { } slow && Environment.CurrentManagedThreadId != RuntimeEnv.ServerMainThreadId)
+            throw new InvalidOperationException($"{slow} can only be asked on the server's main thread.");
 
+        TerrainColumnSample sample = this.SampleAll(genTerra, worldCoordinate);
+        return maps.Starts == starts ? sample : throw new InvalidOperationException("The world's generators were started anew while the column was sampled.");
+    }
+
+    private TerrainColumnSample SampleAll(TerrainSamplerGenTerra genTerra, WorldMapCoordinate worldCoordinate)
+    {
         // Read once: another thread's failure may take it away meanwhile, and a column of the sampler's own slip in.
         RunningModules running = this.modules?.Running;
         ISamplesColumns columns = running?.Columns;
@@ -281,6 +322,7 @@ public class TerrainSamplerMod : ModSystem
 
         TerrainColumnSample column = columns.Sample(worldCoordinate.X, worldCoordinate.Z)
             ?? genTerra.SampleColumn(worldCoordinate, columns.Height(worldCoordinate.X, worldCoordinate.Z));
+        _ = genTerra.InWorld(column.Height, columns, worldCoordinate);
         return this.WithRock(column, worldCoordinate, rethrow: true);
     }
 

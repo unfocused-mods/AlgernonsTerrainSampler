@@ -39,6 +39,22 @@ public sealed class TerrainModules : ModSystem
     /// </summary>
     internal string? NotAsStarted { get; private set; }
 
+    /// <summary>
+    /// The mod whose part in this world's land the sampler cannot follow, or null: one of <see cref="NotFollowed"/>, or one that
+    /// builds the land in the game's place and has no module. Known once the game runs.
+    /// </summary>
+    public string? UnknownLandMaker { get; private set; }
+
+    /// <summary>The mods that have patched the game's own <c>GenTerra</c>, followed or not. If one that is not changes the land by it, the samples are wrong.</summary>
+    public IReadOnlyList<string> PatchersOfGenTerra => this.api is { } server ? LandMakers.Patchers(server) : [];
+
+    /// <summary>
+    /// The mods in this world that may only be asked on the server's main thread (<see cref="WorldTerrain.AnyThread"/>), or null
+    /// where columns can be sampled from any. Known once the game runs. The tile service keeps to it, and so must anybody
+    /// who samples columns from a thread of their own.
+    /// </summary>
+    public string? OnlyOnMainThread { get; private set; }
+
     /// <summary>What a module does to its world, in words.</summary>
     public static string Describe(WorldTerrain terrain) => RunningModules.PartsOf(terrain);
 
@@ -67,7 +83,7 @@ public sealed class TerrainModules : ModSystem
 
     /// <summary>
     /// The short way, for a mod that builds the land and does not want to refer to the sampler's assembly: every type here is
-    /// the game's or .NET's, so it can be called through <c>dynamic</c>. docs/modules.md, "Without a reference".
+    /// the game's or .NET's, so it can be called through <c>dynamic</c>. docs/modules.md, "One call from your own mod".
     /// </summary>
     /// <param name="name">The mod's name as players know it.</param>
     /// <param name="fingerprint">Called as the world generators start: all that the answers depend on besides the world's own settings (<see cref="WorldTerrain.Fingerprint"/>), or null when the mod does not build this world.</param>
@@ -161,6 +177,8 @@ public sealed class TerrainModules : ModSystem
             }
         }
 
+        this.OnlyOnMainThread = this.Running.MainThreadOnly is { Count: > 0 } slow ? string.Join(" and ", slow) : null;
+        this.UnknownLandMaker = LandMakers.Unknown(this.api!, this.Running);
         if (this.startedAs == null)
             this.startedAs = this.Running.Fingerprint;
         else
@@ -266,8 +284,15 @@ public sealed class TerrainModulesStartedAnew : ModSystem
         => api.Event.InitWorldGenerator(
             () =>
             {
-                if (api.ModLoader.GetModSystem<TerrainModules>().StartedAnew())
-                    api.ModLoader.GetModSystem<GenMapsSubstitutions.SamplerGenMaps>().Settle();
+                try
+                {
+                    if (api.ModLoader.GetModSystem<TerrainModules>().StartedAnew())
+                        api.ModLoader.GetModSystem<GenMapsSubstitutions.SamplerGenMaps>().Settle();
+                }
+                catch (Exception ex)
+                {
+                    api.Logger.Error("AlgernonsTerrainSampler: the sampler could not be made ready again after the world's generators were started anew, so no more far terrain is made: {0}", ex);
+                }
             },
             "standard");
 }

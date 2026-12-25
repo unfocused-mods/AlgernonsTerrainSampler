@@ -9,6 +9,6 @@
   "dependencies": {
     "game": "1.22.0",
     "examplehills": "1.0.0",
-    "algernonsterrainsampler": "2.0.0-dev.8"
+    "algernonsterrainsampler": "2.0.0-dev.9"
   }
 }

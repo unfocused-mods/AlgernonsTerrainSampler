@@ -16,6 +16,8 @@
     The new world's seed. A world that is already in -Data keeps its own.
 .PARAMETER WorldHeight
     The new world's height, 256 by default.
+.PARAMETER Radius
+    How far each of the four squares goes from its middle, in chunks: 2 makes 5 x 5 chunks, 6 makes 13 x 13.
 .PARAMETER Keep
     Goes on with the world in -Data, in place of a new one: the same chunks for another build of the sampler.
 .PARAMETER Dump

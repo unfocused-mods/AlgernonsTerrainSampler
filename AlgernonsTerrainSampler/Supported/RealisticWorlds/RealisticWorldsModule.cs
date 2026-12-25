@@ -70,7 +70,7 @@ internal sealed class RealisticWorldsTerrain : WorldTerrain, IBuildsLand, IPaint
         this.round = Need(mod.GetType("IWantRealisticWorlds.Worldgen.WorldgenMath")?.GetMethod("Round", Any, [typeof(double)]), "WorldgenMath.Round").CreateDelegate<Func<double, double>>();
         this.depthPerValue = (double)Need(columns.GetField("oceanicityFac", Any)?.GetValue(builder), "oceanicityFac");
         this.worldHeight = api.WorldManager.MapSizeY;
-        this.Fingerprint = mod.GetName().Name + mod.GetName().Version;
+        this.Fingerprint = mod.GetName().Name + ModuleWorld.VersionOf(api, mod);
 
         Painter Paints(string name) => Need(maps.GetMethod(name, Any), name).CreateDelegate<Painter>(plan);
     }

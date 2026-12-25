@@ -2,6 +2,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using AlgernonsTerrainSampler.Modules;
 using Vintagestory.API.Common;
 using Vintagestory.API.Config;
@@ -182,7 +183,20 @@ public sealed class SamplerGenMaps : ModSystem
     public bool IsReady => this.current.Chosen.All(layer => layer != null);
 
     /// <summary>Whether every mod's world generator has started, so that which generators are followed is final.</summary>
-    internal bool IsSettled { get; private set; }
+    internal bool IsSettled => this.settled;
+
+    private volatile bool settled;
+    private int starts;
+
+    /// <summary>How many times the generators have begun to start. A sample that sees it change is made of two sets of them.</summary>
+    internal int Starts => Volatile.Read(ref this.starts);
+
+    /// <summary>The world's generators begin to start, or to start anew: nothing that is kept may be sampled until <see cref="Settle"/>.</summary>
+    internal void Unsettle()
+    {
+        this.settled = false;
+        _ = Interlocked.Increment(ref this.starts);
+    }
 
     /// <summary>Which generators are the sampler's own copies and which the game's, for the log and <c>mapcheck</c>.</summary>
     public string Describe()
@@ -225,11 +239,11 @@ public sealed class SamplerGenMaps : ModSystem
         // What mods do to the land comes first: both the noises and which generators are followed go by it.
         RunningModules before = api.ModLoader.GetModSystem<TerrainModules>().Open();
         this.running = api.ModLoader.GetModSystem<TerrainModules>().Running;
-        api.ModLoader.GetModSystem<TerrainSamplerGenTerra>().Shape(this.running);
 
         GeneratorSet set;
         try
         {
+            api.ModLoader.GetModSystem<TerrainSamplerGenTerra>().Shape(this.running);
             GenMaps gameMaps = api.ModLoader.GetModSystem<GenMaps>()
                 ?? throw new InvalidOperationException("vanilla's GenMaps is not loaded");
             MapLayerBase?[] own = this.MakeCopies(api, gameMaps);
@@ -292,11 +306,12 @@ public sealed class SamplerGenMaps : ModSystem
         }
 
         this.current = this.Choose(api, set.GameMaps, set.Own, log: true);
-        this.IsSettled = true;
 
         // Whatever was sampled before now may be another generator's.
         Mapping.ThreadSafeRegionCache.Dispose();
+        api.ModLoader.GetModSystem<TerrainSamplerGenTerra>().ForgetRegions();
         Terrain.TerrainGenerationLib.Outdate();
+        this.settled = true;
     }
 
     // GenMaps.initWorldGen, for the layers the sampler reads. A copy that cannot be made (a mod's change to vanilla's

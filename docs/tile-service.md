@@ -116,7 +116,8 @@ generates.
 
 The places forced to be land, which the copy of the ocean generator needs, are read from its list.
 `/terrainsampler mapcheck` compares the sampler's maps with the ones the world saved, region by region. A world
-generator started again while the game runs (`/wgen regen`) makes a new set and puts it in place whole.
+generator started again while the game runs (`/wgen regen`) makes a new set and puts it in place whole. From the moment the
+generators begin to start until then nothing is sampled for a tile, and a column that was being sampled meanwhile is refused.
 
 The landform, forest and shrub maps the sampler keeps per region are bounded too (512, 1,024 and 1,024 regions, least
 recently used first), where they used to grow with every region ever sampled until the world closed.

@@ -80,8 +80,30 @@ internal abstract class RiverTerrain : WorldTerrain, ICutsRivers
         this.aboveSeaLevel = api.WorldManager.MapSizeY - this.seaLevel;
         this.bankTop = this.seaLevel + (int)settings.heightBoost;
         this.topFactor = this.extended?.TopFactor((float)settings.topFactor) ?? (float)settings.topFactor;
-        this.Fingerprint = config.GetType().Assembly.GetName().Name + JsonSerializer.Serialize(config, config.GetType(), new JsonSerializerOptions { IncludeFields = true })
-            + this.extended?.Fingerprint;
+        this.Fingerprint = Identity(api, config) + this.extended?.Fingerprint;
+    }
+
+    // The mod, its version and its settings.
+    private static string Identity(ICoreServerAPI api, object config)
+        => $"{config.GetType().Assembly.GetName().Name} {ModuleWorld.VersionOf(api, config.GetType().Assembly)} {JsonSerializer.Serialize(config, config.GetType(), new JsonSerializerOptions { IncludeFields = true })}";
+
+    /// <summary>
+    /// The Rivers mod, its version and its settings, for the identity of land another mod has cut its rivers into; null when it
+    /// is not there. A version whose settings cannot be read is known by its number alone.
+    /// </summary>
+    public static string? IdentityOfRivers(ICoreServerAPI api)
+    {
+        if (api.ModLoader.Systems.FirstOrDefault(system => system.GetType().FullName == "Rivers.RiversMod")?.GetType().Assembly is not { } mod)
+            return null;
+
+        try
+        {
+            return Identity(api, Config(mod, "Rivers.RiverConfig"));
+        }
+        catch (Exception)
+        {
+            return "Rivers " + ModuleWorld.VersionOf(api, mod);
+        }
     }
 
     /// <summary>The mod and its settings, for the tile cache's identity.</summary>

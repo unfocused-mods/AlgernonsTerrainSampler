@@ -188,6 +188,13 @@ public class ModuleCheckTests
         Assert.Equal(ModuleCheck.Result.Failed, Of(new Raised(height => height < 100 ? 0 : height), "heights").Result);
     }
 
+    [Fact]
+    public void Land_that_is_one_height_everywhere_is_wondered_at()
+    {
+        Assert.Equal(ModuleCheck.Result.Warning, Of(new Land((_, _) => 110), "one height for all").Result);
+        Assert.DoesNotContain(ModuleCheck.Run(new Land(Smooth), World), finding => finding.Check == "one height for all");
+    }
+
     private sealed class Whole(int apart) : WorldTerrain, ISamplesColumns
     {
         public override string Fingerprint => "whole";

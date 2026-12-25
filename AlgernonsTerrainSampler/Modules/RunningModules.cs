@@ -36,25 +36,31 @@ internal sealed class RunningModules
         this.Rocks = [.. opened.Select(module => module.Terrain).OfType<INamesRock>()];
         this.unknown = [.. unknown, .. LeftOut()];
 
-        // The modules whose part another's answer leaves no room for. The sampler's own are left as they are: which of them
-        // goes before which is looked at (a Watersheds that cuts Rivers' rivers itself, say).
+        // The modules whose part another's answer leaves no room for.
         IEnumerable<string> LeftOut()
         {
             WorldTerrain? builder = (this.Columns ?? this.Land ?? (object?)this.Rivers) as WorldTerrain;
             foreach ((string name, WorldTerrain terrain) in opened)
             {
-                if (ReferenceEquals(terrain, builder))
+                // Whoever is asked for a part it has too, or answers without it.
+                object?[] rivals =
+                [
+                    terrain is IBuildsLand or ISamplesColumns or ICutsRivers && !GoTogether(builder!, terrain) ? builder : null,
+                    terrain is IReshapesLand ? this.Columns : null,
+                    terrain is IChangesGenTerra ? this.GenTerra : null,
+                    terrain is IMakesMaps ? this.Maps : null,
+                ];
+                if (rivals.FirstOrDefault(rival => rival != null && !ReferenceEquals(rival, terrain)) is not WorldTerrain before)
                     continue;
 
-                bool noRoom = terrain is IReshapesLand && this.Columns != null;
-                bool another = builder != null && terrain is IBuildsLand or ISamplesColumns or ICutsRivers && !(IsOurs(terrain) && IsOurs(builder!));
-                if (!noRoom && !another)
-                    continue;
-
-                warn?.Invoke($"{name} {PartsOf(terrain)}, and {this.NameOf(builder!)} {PartsOf(builder!)}: they cannot both be followed, so the sampler cannot tell this world's land.");
+                warn?.Invoke($"{name} {PartsOf(terrain)}, and {this.NameOf(before)} {PartsOf(before)}: they cannot both be followed, so the sampler cannot tell this world's land.");
                 yield return name;
             }
         }
+
+        // The sampler's own that are known to: Watersheds cuts the rivers of Rivers itself, and Rivers has taken RiverGen's place.
+        static bool GoTogether(WorldTerrain builder, WorldTerrain other)
+            => IsOurs(builder) && IsOurs(other) && other is ICutsRivers && builder is ISamplesColumns or ICutsRivers;
 
         static bool IsOurs(WorldTerrain terrain) => terrain.GetType().Namespace?.StartsWith("AlgernonsTerrainSampler.Supported", StringComparison.Ordinal) == true;
 
@@ -63,7 +69,7 @@ internal sealed class RunningModules
         {
             (string Name, WorldTerrain Terrain)[] can = [.. opened.Where(module => module.Terrain is T)];
             if (can.Length > 1)
-                warn?.Invoke($"{string.Join(" and ", can.Select(module => module.Name))} all {what}. {can[0].Name} is followed, and the land may not be the world's.");
+                warn?.Invoke($"{string.Join(" and ", can.Select(module => module.Name))} all {what}. The first of them, {can[0].Name}, is the one asked.");
             return can.Length == 0 ? null : can[0].Terrain as T;
         }
     }
@@ -93,7 +99,7 @@ internal sealed class RunningModules
     public INamesRock[] Rocks { get; }
 
     /// <summary>Whether a module answers for whoever builds the land in the game's place.</summary>
-    public bool KnowTheLand => this.All.Any(module => module.Terrain.KnowsTheLand);
+    public bool KnowTheLand => this.All.Any(module => module.Terrain.KnowsTheLand && module.Terrain is not ILeavesTheLand);
 
     /// <summary>The names of the modules that may only be asked on the main thread.</summary>
     public IReadOnlyList<string> MainThreadOnly => [.. this.All.Where(module => !module.Terrain.AnyThread).Select(module => module.Name)];

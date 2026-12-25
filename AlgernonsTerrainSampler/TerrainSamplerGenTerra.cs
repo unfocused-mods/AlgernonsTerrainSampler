@@ -89,17 +89,19 @@ public class TerrainSamplerGenTerra : ModStdWorldGen
     public override void StartServerSide(ICoreServerAPI api)
     {
         this.api = api;
-        api.Event.InitWorldGenerator(this.InitWorldGen, "standard");
+        api.Event.InitWorldGenerator(
+            () =>
+            {
+                this.Maps?.Unsettle();   // the first of the sampler's to hear that the generators start
+                this.InitWorldGen();
+            },
+            "standard");
     }
 
     public void InitWorldGen()
     {
         this.LoadGlobalConfig(this.api);
-        // Cleared, not replaced: a world generator started again while the game runs (/wgen regen) must not dispose what
-        // samples in flight are reading.
-        this.LandformMapByRegion.Clear();
-        this.forestMapByRegion.Clear();
-        this.shrubMapByRegion.Clear();
+        this.ForgetRegions();
         Outdate();
 
         // Every world loads its own: landform thresholds depend on the world height, and mods can patch the asset.
@@ -109,6 +111,17 @@ public class TerrainSamplerGenTerra : ModStdWorldGen
 
         this.RegionMapSize = (int)Math.Ceiling((double)this.api.WorldManager.MapSizeX / this.api.WorldManager.RegionSize);
         this.RegionChunkSize = this.RegionSize / CHUNK_SIZE;
+    }
+
+    /// <summary>
+    /// Drops what is kept for each map region. Cleared, not replaced: a world generator started again while the game runs
+    /// (<c>/wgen regen</c>) must not dispose what samples in flight are reading.
+    /// </summary>
+    internal void ForgetRegions()
+    {
+        this.LandformMapByRegion.Clear();
+        this.forestMapByRegion.Clear();
+        this.shrubMapByRegion.Clear();
     }
 
     /// <summary>
@@ -287,7 +300,8 @@ public class TerrainSamplerGenTerra : ModStdWorldGen
 
         int height = CalculateColumnHeight(
             blockColumnInChunkCoordinate, context, this.Landforms, columnNoise, heightDistortion, this.MapSizeY, river);
-        height = this.Modules.Rivers?.Shore(river, worldCoordinate.X, worldCoordinate.Z, height) ?? height;
+        if (this.Modules.Rivers is { } rivers)
+            height = this.InWorld(rivers.Shore(river, worldCoordinate.X, worldCoordinate.Z, height), rivers, worldCoordinate);
         return this.Reshaped(worldCoordinate, height);
     }
 
@@ -297,16 +311,25 @@ public class TerrainSamplerGenTerra : ModStdWorldGen
         if (this.Modules.Land is not { } land)
             return null;
 
-        int height = this.Reshaped(at, land.Height(at.X, at.Z));
+        int height = this.Reshaped(at, this.InWorld(land.Height(at.X, at.Z), land, at));
         return land.GameRaisesSeaFloor && this.SeaFloorIsRaised ? this.RaiseSeaFloor(at, height) : height;
     }
 
     private int Reshaped(WorldMapCoordinate at, int height)
     {
         foreach (IReshapesLand reshaper in this.Modules.Reshapers)
-            height = reshaper.Reshape(at.X, at.Z, height);
+            height = this.InWorld(reshaper.Reshape(at.X, at.Z, height), reshaper, at);
         return height;
     }
+
+    /// <summary>
+    /// A height a module has answered, which has to be in the world: one that is not is a fault in the module, and must not
+    /// be kept as land.
+    /// </summary>
+    internal int InWorld(int height, object part, WorldMapCoordinate at)
+        => (uint)height < (uint)this.MapSizeY
+            ? height
+            : throw new InvalidOperationException($"{this.Modules.NameOf(part)} answered the height {height} at {at.X}, {at.Z}, in a world of {this.MapSizeY} blocks.");
 
     public TerrainColumnSample SampleColumn(WorldMapCoordinate worldCoordinate)
         => this.SampleColumn(worldCoordinate, this.BuiltHeight(worldCoordinate));

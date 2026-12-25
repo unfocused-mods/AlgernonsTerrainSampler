@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.Linq;
+using System.Reflection;
 using AlgernonsTerrainSampler.GenMapsSubstitutions;
 using Vintagestory.API.Common;
 using Vintagestory.API.Datastructures;
@@ -80,6 +81,13 @@ public sealed class ModuleWorld
 
     /// <inheritdoc cref="Note"/>
     public void Warn(string message) => this.Api.Logger.Warning("AlgernonsTerrainSampler: {0}: {1}", this.module, message);
+
+    /// <summary>
+    /// The version of the mod an assembly belongs to, for a fingerprint. Not the assembly's own version: many mods never
+    /// change theirs.
+    /// </summary>
+    public static string VersionOf(ICoreServerAPI api, Assembly mod)
+        => api.ModLoader.Systems.FirstOrDefault(system => system.GetType().Assembly == mod)?.Mod?.Info?.Version ?? mod.GetName().Version?.ToString() ?? "";
 
     /// <summary>
     /// The thing looked for in the mod, or an exception that names it: for reflection, where null means a version of the mod
