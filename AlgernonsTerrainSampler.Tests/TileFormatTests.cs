@@ -81,12 +81,17 @@ public class TileFormatTests
     {
         TerrainTileKey key = new(4, 1000, 1001), other = new(8, 900, 901);
         byte[] encoded = TerrainTileCodec.Encode(Make(key)), before = TerrainTileCodec.Encode(Make(other));
-        _ = TerrainTileCodec.Decode(before, other);
-        long allocated = GC.GetAllocatedBytesForCurrentThread();
-        TerrainTile decoded = TerrainTileCodec.Decode(encoded, key);
-        allocated = GC.GetAllocatedBytesForCurrentThread() - allocated;
 
-        Assert.Equal(encoded, TerrainTileCodec.Encode(decoded));
+        // The least of a few: .NET gives its spare buffers back when the whole machine is short of memory, and the next one is new.
+        long allocated = long.MaxValue;
+        for (int attempt = 0; attempt < 5; attempt++)
+        {
+            _ = TerrainTileCodec.Decode(before, other);
+            long start = GC.GetAllocatedBytesForCurrentThread();
+            TerrainTile decoded = TerrainTileCodec.Decode(encoded, key);
+            allocated = Math.Min(allocated, GC.GetAllocatedBytesForCurrentThread() - start);
+            Assert.Equal(encoded, TerrainTileCodec.Encode(decoded));
+        }
 
         // Eleven bytes a column are the tile's own. The buffer it is unpacked through would be a quarter of a megabyte more.
         Assert.InRange(allocated, TerrainTileKey.ColumnCount * 11, (TerrainTileKey.ColumnCount * 11) + (16 * 1024));
