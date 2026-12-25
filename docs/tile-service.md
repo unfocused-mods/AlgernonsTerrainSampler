@@ -95,7 +95,8 @@ when the world generator starts and again, finally, when the game starts running
 has started and before the game's chunk threads and the tile service, so the game's generators are safe to call and a
 sample never mixes two generators. The server log says then which are followed, and that those are not thread safe.
 
-Watersheds is the exception. It makes the maps with generators of its own in vanilla's place and takes each one's lock
+What mods do to the land beyond that is in a module for each ([modules.md](modules.md)); what follows is Watersheds' (`Supported/Watersheds`).
+It makes the maps with generators of its own in vanilla's place and takes each one's lock
 whenever it uses it, from its world generation and from its own workers, and the sampler takes the same lock. Its climate
 and landform generators have a lock each and share one climate noise, though, so the sampler gives the landform generator
 a copy of that noise when the world generator starts: its answers depend on the place and the seed alone, so no map changes.
@@ -126,7 +127,7 @@ Each tile is made once and kept in memory (64 MiB by default) and on disk (1 GiB
 what the sampler answers: the sampler's version and an algorithm revision, the game's version, the world's seed, the map and
 region sizes, the sea level, the whole world configuration, the patched `worldgen/landforms.json`,
 `worldgen/rockstrata.json` and `worldgen/geologicprovinces.json`, the default rock, every public setting of
-`TerraGenConfig`, the Watersheds handoff, an admin revision number, and a canary of 64 columns sampled at start, their
+`TerraGenConfig`, the fingerprint of every terrain mod's module ([modules.md](modules.md)), an admin revision number, and a canary of 64 columns sampled at start, their
 top rock included, and which map generators the sampler follows (above). Anything that would change a tile changes
 the identity, and a new identity is a new folder, so a stale tile is never served. Older folders, and every other world's, count against the quota until they are evicted,
 least recently used first, and a folder unused for 90 days, with no write under way in it, is deleted when the server
@@ -168,8 +169,8 @@ refused. On a world type the sampler does not know (superflat), the service says
   handed over", below).
 - Watersheds is sampled on the workers like any other world, since 2.0.0-dev.5. Its own worker threads take the same
   samples beside the world generation, so its parts are kept a thread each or locked, and the sampler takes the same locks.
-  A version without those parts is sampled on the main thread, a few milliseconds a tick, which comes to about ten tiles
-  a minute; `VS_RTX_WATERSHEDS_MAIN_THREAD=1` in the environment asks for that, to compare. Encoding and writing run on a
+  A version without those parts is sampled on the main thread, as any mod is whose module says it must be
+  (`WorldTerrain.AnyThread`): a few milliseconds a tick, which comes to about ten tiles a minute; `VS_RTX_WATERSHEDS_MAIN_THREAD=1` in the environment asks for that, to compare. Encoding and writing run on a
   worker either way.
 - A column makes next to nothing for the garbage collector, since 2.0.0-dev.6: 20 to 60 bytes against 2,400 to 5,500, or
   some 40 to 90 MB a tile, which four workers turned into more than 100 MB a second beside a running game. A thread keeps

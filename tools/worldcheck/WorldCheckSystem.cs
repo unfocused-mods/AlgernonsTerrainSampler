@@ -100,9 +100,32 @@ public sealed class WorldCheckSystem : ModSystem
             this.Log($"{name}: top rock: {rocks}");
         }
 
+        this.WriteColumns(sampler);
         if (Environment.GetEnvironmentVariable("SAMPLER_WORLDCHECK_DUMP") is { Length: > 0 } file)
             this.Dump(sampler, file);
         this.Log(good ? "RESULT: good" : "RESULT: not good");
+    }
+
+    // Every column with both heights, to look into an error by.
+    private void WriteColumns(TerrainSamplerMod sampler)
+    {
+        string file = Path.Combine(GamePaths.DataPath, "columns.csv");
+        using StreamWriter to = new(file);
+        to.WriteLine("square,x,z,sampled,world");
+        foreach ((string name, (int X, int Z)[] chunks) in this.squares)
+        {
+            foreach ((int cx, int cz) in chunks)
+            {
+                if (this.api.WorldManager.GetMapChunk(cx, cz)?.WorldGenTerrainHeightMap is not { } heights)
+                    continue;
+
+                for (int at = 0; at < heights.Length; at++)
+                {
+                    int x = (cx * GlobalConstants.ChunkSize) + (at % GlobalConstants.ChunkSize), z = (cz * GlobalConstants.ChunkSize) + (at / GlobalConstants.ChunkSize);
+                    to.WriteLine(string.Create(CultureInfo.InvariantCulture, $"{name},{x},{z},{sampler.SampleColumnOrThrow(new WorldMapCoordinate(x, z)).Height},{heights[at]}"));
+                }
+            }
+        }
     }
 
     private ModuleCheck.World World()

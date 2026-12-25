@@ -14,7 +14,8 @@ Refer to https://mods.vintagestory.at/algernonsterrainsampler for info about thi
 ## Terrain generation mods
 
 A mod that only adds or changes landforms, climate or block layers by assets is followed without anything special. These
-change how the land is made, and are followed by asking their own code or by doing as they do (since 2.0.0):
+change how the land is made, and are followed by asking their own code or by doing as they do (since 2.0.0), each by a
+module of its own in `AlgernonsTerrainSampler/Supported/`:
 
 | Mod | What is followed |
 | --- | --- |
@@ -31,6 +32,10 @@ change how the land is made, and are followed by asking their own code or by doi
 
 A mod that builds the land in some other way and is not known here is named in the log, and
 the tile service is off in its worlds: no terrain is better than terrain that is not there.
+
+**Your mod is not here, or you want to support it better yourself?** [docs/modules.md](docs/modules.md) is the guide: what a
+module is, how to write one in your own mod or in this repository, and how to test it against a real world.
+`examples/ExampleHills` is a whole one.
 
 ## For server operators
 
@@ -56,3 +61,14 @@ Copypaste this into it and put in your VS directory:
 ```
 
 The tests (`AlgernonsTerrainSampler.Tests`, xunit) need no running game, only that folder: `dotnet test`.
+`pwsh tools/worldcheck/check.ps1` compares the sampler with the land a real server makes, with whatever mods you name
+([docs/modules.md](docs/modules.md), "Testing it"). It takes about a minute and needs no window.
+
+| Folder | |
+| --- | --- |
+| `AlgernonsTerrainSampler/` | The mod. The core knows vanilla's world, and nothing of any other mod |
+| `AlgernonsTerrainSampler/Modules/` | The interface other mods' support is written against, and its test kit |
+| `AlgernonsTerrainSampler/Supported/` | The mods followed out of the box, a folder each |
+| `AlgernonsTerrainSampler/Tiles/` | The tile service ([docs/tile-service.md](docs/tile-service.md)) |
+| `examples/` | A terrain mod, its module and its tests, to copy from |
+| `tools/worldcheck/` | The check against a real world |
