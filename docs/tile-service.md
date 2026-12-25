@@ -369,8 +369,9 @@ variance allows it), reading the tile's public fields through cached `FieldInfo`
   and so every player on a server with 2.0.0 can take tiles. A player's copy is turned off on a server without it, and
   so is a copy whose version differs from the server's.
 - A client and server on different protocol versions say so in the status, and do nothing.
-- `SampleColumn` and `GetBlockColumnHeight` answer as in 1.3.0, at the same cost; `TerrainColumnSample.TopRock` is new,
-  filled by `SampleColumnWithTopRock` and in tiles.
+- `SampleColumn` and `GetBlockColumnHeight` have the parameters they had in 1.3.0 and always answer. Their heights differ where
+  1.3.0's were wrong: round the places the game forces a landform at, on dry sea floors, on game 1.23, and in the worlds of the
+  mods that now have a module. `TerrainColumnSample.TopRock` is new, filled by `SampleColumnWithTopRock` and in tiles.
 - `TerrainSamplerGenTerra.LandformMapByRegion` is now a bounded `Mapping.RegionCache`, not a `ConcurrentDictionary`,
   and `TerrainGenerationLib.GetOrLoadLerpedLandformMap` takes it.
 - Landforms are now loaded at every world start, not once per process: they depend on the world height and on mods
