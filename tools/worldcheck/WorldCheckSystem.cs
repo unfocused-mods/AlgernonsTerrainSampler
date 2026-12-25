@@ -45,7 +45,9 @@ public sealed class WorldCheckSystem : ModSystem
     {
         IWorldManagerAPI world = this.api.WorldManager;
         int radius = int.TryParse(Environment.GetEnvironmentVariable("SAMPLER_WORLDCHECK_RADIUS"), CultureInfo.InvariantCulture, out int asked) ? asked : 2;
-        this.Log(string.Create(CultureInfo.InvariantCulture, $"game {GameVersion.OverallVersion}, seed {world.Seed}, map {world.MapSizeX} x {world.MapSizeY} x {world.MapSizeZ}, sampler {this.api.ModLoader.GetMod("algernonsterrainsampler").Info.Version}"));
+        // Read from the running game: the constant is the version this was built against.
+        object? game = typeof(GameVersion).GetField(nameof(GameVersion.OverallVersion))?.GetValue(null);
+        this.Log(string.Create(CultureInfo.InvariantCulture, $"game {game}, seed {world.Seed}, map {world.MapSizeX} x {world.MapSizeY} x {world.MapSizeZ}, sampler {this.api.ModLoader.GetMod("algernonsterrainsampler").Info.Version}"));
         int middleX = world.MapSizeX / 2 / GlobalConstants.ChunkSize, middleZ = world.MapSizeZ / 2 / GlobalConstants.ChunkSize;
         this.squares = [.. Squares.Select(square => (square.Name, WorldCheck.Around(middleX + square.X, middleZ + square.Z, radius).ToArray()))];
         foreach ((int x, int z) in this.squares.SelectMany(square => square.Chunks))
