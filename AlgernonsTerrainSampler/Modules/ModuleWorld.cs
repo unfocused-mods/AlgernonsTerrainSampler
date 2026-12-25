@@ -27,8 +27,9 @@ public sealed class ModuleWorld
     public ICoreServerAPI Api { get; }
 
     /// <summary>
-    /// The seed the terrain is made from. Not <c>WorldManager.Seed</c>: from game 1.23 that is another number, which clients
-    /// are told, and this one is a secret of the server's. Never put it in a fingerprint.
+    /// The seed the game makes its terrain from. Not <c>WorldManager.Seed</c>: from game 1.23 that is another number, which
+    /// clients are told, and this one is a secret of the server's. Never put it in a fingerprint. Whichever of the two the mod's
+    /// generator uses, its module must use too.
     /// </summary>
     public int Seed => WorldgenSeed.Of(this.Api.WorldManager);
 
@@ -54,10 +55,16 @@ public sealed class ModuleWorld
 
     /// <summary>
     /// The sampler's own map of a region, everything painted over it included: the same values the game's region has or will
-    /// have. Do not change it. There from <see cref="WorldTerrain.Settled"/> on, from any thread.
+    /// have. Do not change it. There whenever a column is asked for, from any thread.
     /// </summary>
+    /// <exception cref="InvalidOperationException">
+    /// The world's generators are not all through yet (<see cref="WorldTerrain.Settled"/> is still too early), or it is asked
+    /// for from within <see cref="IPaintsMaps.Paint"/>: a map that waits for another may wait for itself.
+    /// </exception>
     public IntDataMap2D Map(RegionMapKind kind, int regionX, int regionZ)
-        => this.GenTerra.MapOfRegion(kind, new RegionMapCoordinate(regionX, regionZ));
+        => RunningModules.IsPainting
+            ? throw new InvalidOperationException("A region's maps cannot be asked for while one of them is painted.")
+            : this.GenTerra.MapOfRegion(kind, new RegionMapCoordinate(regionX, regionZ));
 
     /// <summary>
     /// The height a column ends with once the game has raised a dry sea floor (<c>GenBlockLayers</c>), for a module that

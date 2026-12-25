@@ -22,11 +22,15 @@ internal static class LandMakers
     /// <summary>The name of a mod whose land the sampler cannot sample, or null when it knows whose land it is.</summary>
     public static string? Unknown(ICoreServerAPI api, RunningModules modules)
     {
-        // A mod the sampler has a module for, and that the module could not make sense of.
+        // Whoever answers in the sampler's place answers for all of it.
+        if (AnsweredByAnother())
+            return null;
+
+        // A mod the sampler has a module for, and that the module could not make sense of or that there was no room for.
         if (modules.Unknown.Count > 0)
             return modules.Unknown[0];
 
-        if (modules.KnowTheLand || AnsweredByAnother())
+        if (modules.KnowTheLand)
             return null;
 
         List<ChunkColumnGenerationDelegate>? handlers = api.Event.GetRegisteredWorldGenHandlers("standard")?.OnChunkColumnGen[(int)EnumWorldGenPass.Terrain];

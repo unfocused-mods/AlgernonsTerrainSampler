@@ -172,6 +172,9 @@ public sealed class SamplerGenMaps : ModSystem
     /// <summary>Whether this world's generators are there, so that sampling can give real answers.</summary>
     public bool IsReady => this.current.Chosen.All(layer => layer != null);
 
+    /// <summary>Whether every mod's world generator has started, so that which generators are followed is final.</summary>
+    internal bool IsSettled { get; private set; }
+
     /// <summary>Which generators are the sampler's own copies and which the game's, for the log and <c>mapcheck</c>.</summary>
     public string Describe()
     {
@@ -232,8 +235,9 @@ public sealed class SamplerGenMaps : ModSystem
         }
 
         this.current = set;
+        Mapping.ThreadSafeRegionCache.Dispose();   // what the generators of before made, when they are started anew
         Terrain.TerrainGenerationLib.Outdate();
-        TerrainModules.DisposeOf(before);
+        TerrainModules.DisposeOf(before, api.Logger);
 
         RockStrataSampler? rocks;
         string reason;
@@ -256,7 +260,8 @@ public sealed class SamplerGenMaps : ModSystem
 
     /// <summary>
     /// The final comparison, when the game starts running: after every mod's world generator has started, before the
-    /// game's chunk threads and before anything samples in earnest. Called once, from <see cref="TerrainSamplerMod"/>.
+    /// game's chunk threads and before anything samples in earnest. Called from <see cref="TerrainSamplerMod"/>, and again
+    /// each time the generators have been started anew, while the chunk threads are held.
     /// </summary>
     public void Settle()
     {
@@ -278,6 +283,10 @@ public sealed class SamplerGenMaps : ModSystem
         }
 
         this.current = this.Choose(api, set.GameMaps, set.Own, log: true);
+        this.IsSettled = true;
+
+        // Whatever was sampled before now may be another generator's.
+        Mapping.ThreadSafeRegionCache.Dispose();
         Terrain.TerrainGenerationLib.Outdate();
     }
 
@@ -333,10 +342,20 @@ public sealed class SamplerGenMaps : ModSystem
     private static List<XZ>? RequiredLand(GenMaps gameMaps, RunningModules running)
         => gameMaps.requireLandAt.Count > 0 ? gameMaps.requireLandAt : running.Maps?.RequiredLand;
 
+    // The middle of the map, in the ocean map's cells, as GenMaps.initWorldGen has it for a world of before 1.20.
+    private static List<XZ> LandAtSpawn(IWorldManagerAPI world)
+    {
+        int cells = world.RegionSize / TerraGenConfig.oceanMapScale;
+        return [new XZ(world.MapSizeX / world.RegionSize / 2 * cells, world.MapSizeZ / world.RegionSize / 2 * cells)];
+    }
+
     /// <summary>A copy of the game's ocean generator, reading the world's own list of places forced to be land.</summary>
     internal static MapLayerBase MakeOceanLayer(ICoreServerAPI api, GenMaps gameMaps, RunningModules running)
     {
-        List<XZ> requireLandAt = RequiredLand(gameMaps, running) ?? throw new InvalidOperationException("the world generator forced no land at spawn");
+        // A mod that makes the maps and that the sampler does not know keeps the list to itself. Its land is not told to
+        // anyone who keeps it (the tile service is off); whoever asks for a column gets a likely one, not flat sea.
+        List<XZ> requireLandAt = RequiredLand(gameMaps, running)
+            ?? (running.Unknown.Count > 0 ? LandAtSpawn(api.WorldManager) : throw new InvalidOperationException("the world generator forced no land at spawn"));
         ITreeAttribute config = api.WorldManager.SaveGame.WorldConfiguration;
         return GenMaps.GetOceanMapGen(
             WorldgenSeed.Of(api.WorldManager) + 1873,

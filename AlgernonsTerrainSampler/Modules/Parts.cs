@@ -1,5 +1,6 @@
 #nullable enable
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using Vintagestory.API.Datastructures;
 using Vintagestory.API.MathTools;
 using Vintagestory.ServerMods;
@@ -18,14 +19,25 @@ namespace AlgernonsTerrainSampler.Modules;
 //   4. a dry sea floor raised, as the game does it last
 //   5. the rock at that height: INamesRock, or else the game's strata
 //
-// An answer of ISamplesColumns is complete: 3 and 4 are left to it.
+// An answer of ISamplesColumns is complete: 3 and 4 are left to it, and a module that reshapes the land beside it cannot be
+// followed.
+//
+// IChangesGenTerra, ICutsRivers and IMakesMaps are cut to the mods that have them today, and may still change within 2.x: the
+// compiler says so (SAMPLER001) to whoever uses one, who can switch that off and stay in touch. The others are settled.
+
+internal static class DeepParts
+{
+    /// <summary>What the compiler calls the use of a part that is not settled yet.</summary>
+    public const string MayChange = "SAMPLER001";
+}
 
 /// <summary>Builds the land in place of the game's own generator. Only one module of a world can.</summary>
 public interface IBuildsLand
 {
     /// <summary>
     /// The height of the ground at a column: the highest solid block, before soil, plants, trees and structures. What
-    /// the game keeps as <c>WorldGenTerrainHeightMap</c> once the terrain pass is done.
+    /// <c>WorldGenTerrainHeightMap</c> has when the mod's generator is through, before the game lays its blocks on top
+    /// (<c>GenBlockLayers</c>, order 0.4), which may raise a dry sea floor: see <see cref="GameRaisesSeaFloor"/>.
     /// </summary>
     int Height(int worldX, int worldZ);
 
@@ -40,7 +52,9 @@ public interface IBuildsLand
 /// <summary>Changes the land once it is built: craters, terraces, worn shores. Every module that does is asked, in order.</summary>
 public interface IReshapesLand
 {
-    /// <summary>The column's height after the change, from its <paramref name="height"/> before.</summary>
+    /// <summary>
+    /// The column's height after the change, from its <paramref name="height"/> before: before the game raises a dry sea floor.
+    /// </summary>
     int Reshape(int worldX, int worldZ, int height);
 }
 
@@ -49,7 +63,8 @@ public interface IPaintsMaps
 {
     /// <summary>
     /// Changes the values of a map (<c>Data</c>) as the mod changes the region's own: <c>Size</c> values a side, the first
-    /// <c>TopLeftPadding</c> of them outside the region. A map made once is kept, so this is asked once a region and map.
+    /// <c>TopLeftPadding</c> of them outside the region. A map made once is kept, so this is asked once a region and map, on
+    /// whichever thread needs it first. The region's other maps cannot be asked for from here (<see cref="ModuleWorld.Map"/>).
     /// </summary>
     void Paint(RegionMapKind kind, IntDataMap2D map, int regionX, int regionZ);
 }
@@ -97,6 +112,7 @@ public interface INamesRock
 /// Changes how the game's <c>GenTerra</c> works a height out, for a mod that patches it. Left out where another mod has put
 /// a generator of its own in <c>GenTerra</c>'s place (<see cref="ICutsRivers"/>), as the patches are.
 /// </summary>
+[Experimental(DeepParts.MayChange)]
 public interface IChangesGenTerra
 {
     /// <summary>How many blocks lower than it is the world is taken to be for the noise's scale, its octaves and the sea's depth.</summary>
@@ -117,6 +133,7 @@ public interface IChangesGenTerra
 /// The rivers of a mod whose land is vanilla's but for them: near one the land is drawn towards a river landform, upheaval
 /// fades, and the river's channel is cut out.
 /// </summary>
+[Experimental(DeepParts.MayChange)]
 public interface ICutsRivers
 {
     /// <summary>The seed the mod's generator makes the land from.</summary>
@@ -156,6 +173,7 @@ public readonly record struct RiverColumn(LandformVariant? Landform, float Valle
 /// Runs map generators of its own in place of the game's <c>GenMaps</c>, which then never makes any. A mod that puts its
 /// generators into <c>GenMaps</c>' own fields needs no module for that: the sampler sees them there.
 /// </summary>
+[Experimental(DeepParts.MayChange)]
 public interface IMakesMaps
 {
     /// <summary>
@@ -173,8 +191,8 @@ public interface IMakesMaps
 /// Only one module of a world can.
 /// </summary>
 /// <remarks>
-/// When it throws in an ordinary call, it is not asked again until the world is opened anew, the log says so, and the
-/// sampler answers in its place. The tile service stops instead, so that no tile is made of both.
+/// When one of its two methods throws in an ordinary call, that one is not asked again until the world is opened anew, the log
+/// says so, and the sampler answers in its place. The tile service stops instead, so that no tile is made of both.
 /// </remarks>
 public interface ISamplesColumns
 {

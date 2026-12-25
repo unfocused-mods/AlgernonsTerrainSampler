@@ -427,7 +427,7 @@ public class TerrainSamplerGenTerra : ModStdWorldGen
     internal IntDataMap2D MapOfRegion(RegionMapKind kind, RegionMapCoordinate region)
     {
         GenMapsSubstitutions.SamplerGenMaps maps = this.Maps;
-        if (maps?.IsReady != true)
+        if (maps is not { IsReady: true, IsSettled: true })
             throw new InvalidOperationException("The world's maps are not there yet: they are once every world generator has started.");
 
         return kind switch

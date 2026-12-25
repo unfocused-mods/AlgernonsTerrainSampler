@@ -18,16 +18,24 @@ public class TerrainSamplerMod : ModSystem
     public RockStrataSampler Rocks => this.genMaps?.Rocks;
 
     /// <summary>
-    /// Whether Watersheds is there and answers for the land. For mods made for earlier versions, which read it; the sampler
-    /// itself goes by the parts a mod's module has (<see cref="Modules.RunningModules"/>).
+    /// Whether Watersheds is there and answers for the land; before the world's generators start, whether it is there. For mods
+    /// made for earlier versions, which read it; the sampler itself goes by the parts a mod's module has
+    /// (<see cref="Modules.RunningModules"/>).
     /// </summary>
-    public bool WatershedsLoaded => !this.columnsFailed && this.modules?.Running.Columns is Supported.Watersheds.WatershedsTerrain;
+    public bool WatershedsLoaded => ReferenceEquals(this.modules?.Running ?? RunningModules.None, RunningModules.None)
+        ? this.modules != null && this.serverAPI?.ModLoader.IsModEnabled("watersheds") == true
+        : this.HeightsOf(this.modules.Running) is Supported.Watersheds.WatershedsTerrain;
 
-    // The module that answers for whole columns, unless it has thrown in an ordinary call: then it is not asked again, and the
-    // strict path refuses to answer, so that a tile cache never mixes its heights with the sampler's own.
-    private ISamplesColumns Columns => this.columnsFailed ? null : this.modules?.Running.Columns;
+    // The module that answers for whole columns, unless it has thrown in an ordinary call: then that method of it is not asked
+    // again, and the strict path refuses to answer, so that a tile cache never mixes its answers with the sampler's own. The
+    // one that failed is kept, not a flag: started anew, the world has another, and a sample that was under way as the old one
+    // was put away says nothing about it.
+    private ISamplesColumns HeightsOf(RunningModules running) => ReferenceEquals(running?.Columns, this.failedHeights) ? null : running?.Columns;
 
-    private volatile bool columnsFailed;
+    private ISamplesColumns WholesOf(RunningModules running) => ReferenceEquals(running?.Columns, this.failedWholes) ? null : this.HeightsOf(running);
+
+    private volatile ISamplesColumns failedHeights;
+    private volatile ISamplesColumns failedWholes;
     private TerrainModules modules;
     private ICoreServerAPI serverAPI;
     private SamplerGenMaps genMaps;
@@ -160,7 +168,7 @@ public class TerrainSamplerMod : ModSystem
         if (this.GenTerra == null)
             return TerraGenConfig.seaLevel;
 
-        if (this.ColumnHeight(worldCoordinate, rethrow: false) is { } height)
+        if (this.ColumnHeight(worldCoordinate) is { } height)
             return height;
 
         try
@@ -188,10 +196,10 @@ public class TerrainSamplerMod : ModSystem
         if (this.GenTerra == null)
             return new TerrainColumnSample { Height = TerraGenConfig.seaLevel };
 
-        if (this.WholeColumn(worldCoordinate, rethrow: false) is { } whole)
+        if (this.WholeColumn(worldCoordinate) is { } whole)
             return whole;
 
-        int? heightOverride = this.ColumnHeight(worldCoordinate, rethrow: false);
+        int? heightOverride = this.ColumnHeight(worldCoordinate);
 
         try
         {
@@ -220,7 +228,7 @@ public class TerrainSamplerMod : ModSystem
     /// height <paramref name="height"/>; empty when the world's strata are not vanilla's.
     /// </summary>
     public string GetTopRock(int worldX, int worldZ, int height)
-        => this.Rocks?.TopRock(worldX, worldZ, height) ?? "";
+        => this.WithRock(new TerrainColumnSample { Height = height }, new WorldMapCoordinate(worldX, worldZ), rethrow: false).TopRock;
 
     private TerrainColumnSample WithRock(TerrainColumnSample sample, WorldMapCoordinate worldCoordinate, bool rethrow)
     {
@@ -252,67 +260,74 @@ public class TerrainSamplerMod : ModSystem
 
     /// <summary>
     /// <see cref="SampleColumnWithTopRock(WorldMapCoordinate)"/> without its fallbacks: a failure throws rather than
-    /// answering sea level or no rock, and so does a mod's own sampler that has failed since the world started. Anything that
-    /// keeps samples, such as the tile cache, must use this, or one bad moment becomes flat ground for good.
+    /// answering sea level or no rock, and so does a mod's own sampler that has failed since the world started, or a world
+    /// whose generators were started anew and make other land now. Anything that keeps samples, such as the tile cache, must
+    /// use this, or one bad moment becomes flat ground for good.
     /// </summary>
     public TerrainColumnSample SampleColumnOrThrow(WorldMapCoordinate worldCoordinate)
     {
         TerrainSamplerGenTerra genTerra = this.GenTerra ?? throw new InvalidOperationException("The terrain sampler has not started.");
-        if (this.columnsFailed)
-            throw new InvalidOperationException($"{this.ColumnsName} failed earlier and is no longer asked; restart the server to sample again.");
+        if (this.modules?.NotAsStarted is { } changed)
+            throw new InvalidOperationException($"This world's land is not kept any more: {changed}. Restart the server to sample again.");
 
-        if (this.WholeColumn(worldCoordinate, rethrow: true) is { } whole)
-            return this.WithRock(whole, worldCoordinate, rethrow: true);
+        // Read once: another thread's failure may take it away meanwhile, and a column of the sampler's own slip in.
+        RunningModules running = this.modules?.Running;
+        ISamplesColumns columns = running?.Columns;
+        if (columns == null)
+            return this.WithRock(genTerra.SampleColumn(worldCoordinate), worldCoordinate, rethrow: true);
 
-        return this.WithRock(this.ColumnHeight(worldCoordinate, rethrow: true) is { } height
-            ? genTerra.SampleColumn(worldCoordinate, height)
-            : genTerra.SampleColumn(worldCoordinate), worldCoordinate, rethrow: true);
+        if (ReferenceEquals(columns, this.failedHeights) || ReferenceEquals(columns, this.failedWholes))
+            throw new InvalidOperationException($"{running.NameOf(columns)} failed earlier and is no longer asked; restart the server to sample again.");
+
+        TerrainColumnSample column = columns.Sample(worldCoordinate.X, worldCoordinate.Z)
+            ?? genTerra.SampleColumn(worldCoordinate, columns.Height(worldCoordinate.X, worldCoordinate.Z));
+        return this.WithRock(column, worldCoordinate, rethrow: true);
     }
 
+#pragma warning disable CS0420 // Handed to Interlocked, which needs no volatile read.
     // Everything of a column from the module that answers for whole ones; null without one, or when it has only heights.
-    private TerrainColumnSample? WholeColumn(WorldMapCoordinate at, bool rethrow)
+    private TerrainColumnSample? WholeColumn(WorldMapCoordinate at)
     {
-        // Read once: another thread's failure may take it away meanwhile.
-        ISamplesColumns columns = this.Columns;
+        ISamplesColumns columns = this.WholesOf(this.modules?.Running);
         try
         {
             return columns?.Sample(at.X, at.Z);
         }
-        catch (Exception ex) when (!rethrow)
+        catch (Exception ex)
         {
-            this.GiveUpColumns(ex);
+            this.GiveUp(columns, ref this.failedWholes, "everything of a column", ex);
             return null;
         }
     }
 
     // The height alone from that module; null without one.
-    private int? ColumnHeight(WorldMapCoordinate at, bool rethrow)
+    private int? ColumnHeight(WorldMapCoordinate at)
     {
-        ISamplesColumns columns = this.Columns;
+        ISamplesColumns columns = this.HeightsOf(this.modules?.Running);
         try
         {
             return columns?.Height(at.X, at.Z);
         }
-        catch (Exception ex) when (!rethrow)
+        catch (Exception ex)
         {
-            this.GiveUpColumns(ex);
+            this.GiveUp(columns, ref this.failedHeights, "a column's height", ex);
             return null;
         }
     }
+#pragma warning restore CS0420
 
-    private string ColumnsName => this.modules?.Running is { Columns: { } columns } running ? running.NameOf(columns) : "A mod's own sampler";
-
-    // Once, to keep the log readable.
-    private void GiveUpColumns(Exception ex)
+    // Once, to keep the log readable, and not for one that has been put away meanwhile.
+    private void GiveUp(ISamplesColumns columns, ref ISamplesColumns failed, string askedFor, Exception ex)
     {
-        if (this.columnsFailed)
+        RunningModules running = this.modules?.Running;
+        if (!ReferenceEquals(columns, running?.Columns) || ReferenceEquals(Interlocked.Exchange(ref failed, columns), columns))
             return;
 
-        this.columnsFailed = true;
         this.serverAPI?.Logger.Warning(
-            "AlgernonsTerrainSampler: {0} threw an exception when it was asked for a column. The sampler answers by itself from now on, " +
-            "and its answers may not be the world's terrain. {1}",
-            this.ColumnsName,
+            "AlgernonsTerrainSampler: {0} threw an exception when it was asked for {1}. It is not asked for that again: the sampler answers by itself " +
+            "from now on, and its answers may not be the world's terrain. {2}",
+            running.NameOf(columns),
+            askedFor,
             ex);
     }
 

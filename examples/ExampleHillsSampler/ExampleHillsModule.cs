@@ -23,9 +23,11 @@ public sealed class ExampleHillsModule : TerrainModule
 {
     public override string Name => "Example Hills";
 
+    // WorldManager.Seed because that is what the mod's own generator uses. ModuleWorld.Seed is what the game's terrain is
+    // made from, which from game 1.23 is another number.
     public override WorldTerrain? Open(ModuleWorld world)
         => world.FindMod("examplehills") is { } mod
-            ? new HillsTerrain(new HillShape(world.Seed, world.SeaLevel, world.MapSizeY), mod.Info.Version)
+            ? new HillsTerrain(new HillShape(world.Api.WorldManager.Seed, world.SeaLevel, world.MapSizeY), mod.Info.Version)
             : null;
 }
 

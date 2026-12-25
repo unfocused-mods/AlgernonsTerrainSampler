@@ -21,7 +21,8 @@
 .PARAMETER Dump
     A file for the sampler's answers at 67,600 columns, to compare two builds by.
 .EXAMPLE
-    pwsh tools/worldcheck/check.ps1 -Mods examples/ExampleHills/bin/ExampleHills.zip, examples/ExampleHillsSampler/bin/ExampleHillsSampler.zip
+    ./tools/worldcheck/check.ps1 -Mods examples/ExampleHills/bin/ExampleHills.zip, examples/ExampleHillsSampler/bin/ExampleHillsSampler.zip
+    From inside PowerShell 7: started as "pwsh check.ps1 -Mods a, b" from another shell, a list comes as one word.
 #>
 param(
     [string[]]$Mods = @(),
@@ -49,15 +50,14 @@ if (-not $NoBuild) {
 }
 
 if (-not $Data) { $Data = Join-Path $PSScriptRoot "work/$Port" }
+$Data = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Data)   # whole: the server starts in another folder
 $marker = Join-Path $Data 'worldcheck.txt'
-if ((Test-Path -LiteralPath $Data) -and -not $Keep) {
-    # Only ever a folder this script made.
-    if (-not (Test-Path -LiteralPath $marker)) { throw "$Data was not made by this script. Name another folder, or use -Keep to go on with the world in it." }
-    Remove-Item -LiteralPath $Data -Recurse -Force
-}
+# Only ever a folder this script made: its worlds are played on, and its mods are replaced.
+if ((Test-Path -LiteralPath $Data) -and -not (Test-Path -LiteralPath $marker)) { throw "$Data was not made by this script. Name another folder." }
+if ((Test-Path -LiteralPath $Data) -and -not $Keep) { Remove-Item -LiteralPath $Data -Recurse -Force }
 $modFolder = Join-Path $Data 'Mods'
-if (-not $Keep) { New-Item -ItemType Directory -Force $modFolder | Out-Null; Set-Content -LiteralPath $marker 'Made by tools/worldcheck/check.ps1, which deletes this folder at its next run.' }
 New-Item -ItemType Directory -Force $modFolder | Out-Null
+Set-Content -LiteralPath $marker 'Made by tools/worldcheck/check.ps1, which deletes this folder at its next run.'
 Get-ChildItem -LiteralPath $modFolder -Filter 'algernonsterrainsampler*' | Remove-Item -Recurse -Force
 $built = if ($Sampler) { (Resolve-Path -LiteralPath $Sampler).Path } else { Join-Path $repo 'AlgernonsTerrainSampler/bin/Release/Mods/algernonsterrainsampler' }
 foreach ($mod in @($built) + $paths) { Copy-Item -LiteralPath $mod -Destination $modFolder -Recurse -Force }

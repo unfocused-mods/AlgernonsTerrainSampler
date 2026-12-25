@@ -36,8 +36,10 @@ public abstract class TerrainModule
     }
 
     /// <summary>
-    /// What the mod does to this world's land. Asked as the world generators start, once vanilla's map generators are made,
-    /// and again each time they are started anew (<c>/wgen regen</c>).
+    /// What the mod does to this world's land. Asked as the world generators start, once vanilla's map generators are made
+    /// (order 0.15, so a mod whose generator starts later has not yet: what needs it belongs in
+    /// <see cref="WorldTerrain.Settled"/>), and again each time they are started anew (<c>/wgen regen</c>). Only in worlds of
+    /// the type "standard": the sampler answers for no other.
     /// </summary>
     /// <returns>Null when the mod is not there, or does nothing to this world's land.</returns>
     /// <exception cref="Exception">
@@ -67,7 +69,7 @@ public abstract class TerrainModule
 /// <item>without a trace: asking must not change what the world generator makes afterwards;</item>
 /// <item>an exception when it cannot be worked out, never a guess.</item>
 /// </list>
-/// <see cref="ModuleCheck"/> tests the first of these and more, without the game.
+/// <see cref="ModuleCheck"/> tests what of this can be tested without the game: any order, a fresh start, several threads.
 /// </remarks>
 public abstract class WorldTerrain : IDisposable
 {
@@ -78,10 +80,13 @@ public abstract class WorldTerrain : IDisposable
     public abstract string Fingerprint { get; }
 
     /// <summary>
-    /// Whether it may be asked from several threads at once, and while the game's own world generation runs. If not, every
-    /// sample of the world is taken on the server's main thread, a few milliseconds a tick: some ten tiles a minute in place
-    /// of hundreds. Read once the game runs.
+    /// Whether it may be asked from several threads at once. If not, every sample of the world is taken on the server's main
+    /// thread, a few milliseconds a tick: some ten tiles a minute in place of hundreds. Read once the game runs.
     /// </summary>
+    /// <remarks>
+    /// The game generates chunks on a thread of its own all the while, whatever this says. So an answer must never use
+    /// anything that changes together with the mod's generator, such as a buffer or a <c>Random</c>, unless both lock it.
+    /// </remarks>
     public virtual bool AnyThread => true;
 
     /// <summary>
@@ -93,8 +98,9 @@ public abstract class WorldTerrain : IDisposable
     public virtual bool KnowsTheLand => this is IBuildsLand or ISamplesColumns or ICutsRivers;
 
     /// <summary>
-    /// Every mod's world generator has started, and the game's chunk threads have not: the last moment before columns are
-    /// asked for, and the only one at which the mod's own generators can be used without a lock.
+    /// Every mod's world generator has started, and the game's chunk threads have not, or are held: the last moment before
+    /// columns are asked for, and the only one at which the mod's own generators can be used without a lock. If it throws, the
+    /// module counts as one that cannot make sense of its mod.
     /// </summary>
     public virtual void Settled()
     {

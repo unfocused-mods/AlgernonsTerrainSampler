@@ -81,7 +81,14 @@ public sealed class WorldCheckSystem : ModSystem
     {
         TerrainSamplerMod sampler = this.api.ModLoader.GetModSystem<TerrainSamplerMod>();
         bool good = true;
-        foreach ((string name, WorldTerrain terrain) in this.api.ModLoader.GetModSystem<TerrainModules>().Followed)
+        TerrainModules modules = this.api.ModLoader.GetModSystem<TerrainModules>();
+        foreach (string name in modules.NotFollowed)
+        {
+            good = false;
+            this.Log($"{name}: NOT followed; the log says why, further up");
+        }
+
+        foreach ((string name, WorldTerrain terrain) in modules.Followed)
         {
             this.Log($"{name}: {TerrainModules.Describe(terrain)}");
             foreach (ModuleCheck.Finding finding in ModuleCheck.Run(terrain, this.World()))
@@ -93,11 +100,18 @@ public sealed class WorldCheckSystem : ModSystem
 
         foreach ((string name, (int X, int Z)[] chunks) in this.squares)
         {
-            WorldCheck.Heights heights = WorldCheck.CompareHeights(this.api, (x, z) => sampler.SampleColumnOrThrow(new WorldMapCoordinate(x, z)).Height, chunks);
+            WorldCheck.Heights heights = WorldCheck.CompareHeights(this.api, (x, z) => sampler.SampleColumnOrThrow(new WorldMapCoordinate(x, z)).Height, chunks, this.OpenedByCaves);
             WorldCheck.Rocks rocks = WorldCheck.CompareRocks(this.api, (x, z) => sampler.SampleColumnOrThrow(new WorldMapCoordinate(x, z)).TopRock, chunks);
-            good &= heights.Good;
+            good &= heights.Good && rocks.Good;
             this.Log($"{name}: heights: {heights}");
             this.Log($"{name}: top rock: {rocks}");
+        }
+
+        int regionChunks = this.api.WorldManager.RegionSize / GlobalConstants.ChunkSize;
+        foreach (WorldCheck.Map map in WorldCheck.CompareMaps(this.api, this.squares.SelectMany(square => square.Chunks).Select(chunk => (chunk.X / regionChunks, chunk.Z / regionChunks))))
+        {
+            good &= map.Good;
+            this.Log(string.Create(CultureInfo.InvariantCulture, $"{map.Kind} map: {(map.Good ? "the same" : $"NOT the same: {map.Differ} of {map.Values} values differ")} in {map.Regions} regions"));
         }
 
         this.WriteColumns(sampler);
@@ -106,12 +120,18 @@ public sealed class WorldCheckSystem : ModSystem
         this.Log(good ? "RESULT: good" : "RESULT: not good");
     }
 
+    private bool OpenedByCaves(int x, int z)
+    {
+        const int Size = GlobalConstants.ChunkSize;
+        return this.api.WorldManager.GetMapChunk(x / Size, z / Size)?.GetModdata(CaveWatch.Key) is { } opened && opened[(z % Size * Size) + (x % Size)] != 0;
+    }
+
     // Every column with both heights, to look into an error by.
     private void WriteColumns(TerrainSamplerMod sampler)
     {
         string file = Path.Combine(GamePaths.DataPath, "columns.csv");
         using StreamWriter to = new(file);
-        to.WriteLine("square,x,z,sampled,world");
+        to.WriteLine("square,x,z,sampled,world,cave");
         foreach ((string name, (int X, int Z)[] chunks) in this.squares)
         {
             foreach ((int cx, int cz) in chunks)
@@ -122,7 +142,7 @@ public sealed class WorldCheckSystem : ModSystem
                 for (int at = 0; at < heights.Length; at++)
                 {
                     int x = (cx * GlobalConstants.ChunkSize) + (at % GlobalConstants.ChunkSize), z = (cz * GlobalConstants.ChunkSize) + (at / GlobalConstants.ChunkSize);
-                    to.WriteLine(string.Create(CultureInfo.InvariantCulture, $"{name},{x},{z},{sampler.SampleColumnOrThrow(new WorldMapCoordinate(x, z)).Height},{heights[at]}"));
+                    to.WriteLine(string.Create(CultureInfo.InvariantCulture, $"{name},{x},{z},{sampler.SampleColumnOrThrow(new WorldMapCoordinate(x, z)).Height},{heights[at]},{(this.OpenedByCaves(x, z) ? 1 : 0)}"));
                 }
             }
         }
@@ -131,7 +151,7 @@ public sealed class WorldCheckSystem : ModSystem
     private ModuleCheck.World World()
     {
         IWorldManagerAPI world = this.api.WorldManager;
-        return new ModuleCheck.World(world.MapSizeX, world.MapSizeY, world.MapSizeZ, world.RegionSize);
+        return new ModuleCheck.World { MapSizeX = world.MapSizeX, MapSizeY = world.MapSizeY, MapSizeZ = world.MapSizeZ, RegionSize = world.RegionSize };
     }
 
     private void Dump(TerrainSamplerMod sampler, string file)
@@ -152,4 +172,45 @@ public sealed class WorldCheckSystem : ModSystem
 
         this.Log($"answers written to {file}");
     }
+}
+
+/// <summary>
+/// Notes the columns whose ground a cave has taken away: a generator of ours straight before the game's caves and one
+/// straight after. The sampler answers for the land without its caves, so those columns say nothing about it.
+/// </summary>
+public abstract class CaveWatch : ModSystem
+{
+    public const string Key = "samplerworldcheck:opened";
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<(int X, int Z), ushort[]> before = new();
+
+    protected const double Caves = 0.3;
+
+    public override bool ShouldLoad(EnumAppSide forSide) => forSide == EnumAppSide.Server;
+
+    protected static void Before(IChunkColumnGenerateRequest request)
+        => before[(request.ChunkX, request.ChunkZ)] = (ushort[])request.Chunks[0].MapChunk.WorldGenTerrainHeightMap.Clone();
+
+    protected static void After(IChunkColumnGenerateRequest request)
+    {
+        if (!before.TryRemove((request.ChunkX, request.ChunkZ), out ushort[]? heights))
+            return;
+
+        IMapChunk chunk = request.Chunks[0].MapChunk;
+        chunk.SetModdata(Key, [.. heights.Select((height, at) => (byte)(chunk.WorldGenTerrainHeightMap[at] < height ? 1 : 0))]);
+    }
+}
+
+public sealed class BeforeCaves : CaveWatch
+{
+    public override double ExecuteOrder() => Caves - 0.0001;
+
+    public override void StartServerSide(ICoreServerAPI api) => api.Event.ChunkColumnGeneration(Before, EnumWorldGenPass.Terrain, "standard");
+}
+
+public sealed class AfterCaves : CaveWatch
+{
+    public override double ExecuteOrder() => Caves + 0.0001;
+
+    public override void StartServerSide(ICoreServerAPI api) => api.Event.ChunkColumnGeneration(After, EnumWorldGenPass.Terrain, "standard");
 }

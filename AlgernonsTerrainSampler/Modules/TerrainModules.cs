@@ -22,12 +22,22 @@ public sealed class TerrainModules : ModSystem
     private readonly List<TerrainModule> modules = [];
     private ICoreServerAPI? api;
     private bool closedToMore;
+    private string? startedAs;
 
     /// <summary>The modules at work in the world; none until its generators start.</summary>
     internal RunningModules Running { get; private set; } = RunningModules.None;
 
     /// <summary>The mods followed in the world, with what answers for each; none until its generators start.</summary>
     public IReadOnlyList<(string Name, WorldTerrain Terrain)> Followed => this.Running.All;
+
+    /// <summary>The mods whose part in this world's land the sampler cannot tell; the log says why. The tile service is off for them.</summary>
+    public IReadOnlyList<string> NotFollowed => this.Running.Unknown;
+
+    /// <summary>
+    /// Why columns can no longer be kept under the identity the tile service started with, or null: the world's generators
+    /// were started anew (<c>/wgen regen</c>), and a module failed then or its answers depend on something else now.
+    /// </summary>
+    internal string? NotAsStarted { get; private set; }
 
     /// <summary>What a module does to its world, in words.</summary>
     public static string Describe(WorldTerrain terrain) => RunningModules.PartsOf(terrain);
@@ -63,7 +73,7 @@ public sealed class TerrainModules : ModSystem
     /// <param name="fingerprint">Called as the world generators start: all that the answers depend on besides the world's own settings (<see cref="WorldTerrain.Fingerprint"/>), or null when the mod does not build this world.</param>
     /// <param name="height">The ground's height at a column (<see cref="IBuildsLand.Height"/>).</param>
     /// <param name="topRock">The rock at the top of a column of this height, or null for the game's (<see cref="INamesRock"/>).</param>
-    /// <param name="anyThread">Whether both may be called from several threads at once (<see cref="WorldTerrain.AnyThread"/>).</param>
+    /// <param name="anyThread">Whether both may be called from several threads at once (<see cref="WorldTerrain.AnyThread"/>). The game's world generation runs meanwhile either way.</param>
     /// <param name="gameRaisesSeaFloor">Whether the game raises a dry sea floor over these heights (<see cref="IBuildsLand.GameRaisesSeaFloor"/>).</param>
     public void RegisterLand(
         string name,
@@ -126,32 +136,78 @@ public sealed class TerrainModules : ModSystem
 
         RunningModules before = this.Running;
         this.Running = new RunningModules(opened, unknown, message => api.Logger.Warning("AlgernonsTerrainSampler: {0}", message));
+        if (this.startedAs != null)
+            this.CompareWithStart();
         return before;
     }
 
-    /// <summary>Every world generator has started, and the chunk threads have not.</summary>
+    /// <summary>
+    /// Every world generator has started, and the chunk threads have not or are held: as the game begins to run, and after
+    /// each time the generators are started anew.
+    /// </summary>
     internal void Settled()
     {
         foreach ((string name, WorldTerrain terrain) in this.Running.All)
         {
-            terrain.Settled();
-            this.api!.Logger.Notification("AlgernonsTerrainSampler: {0} is followed: it {1}.", name, RunningModules.PartsOf(terrain));
+            try
+            {
+                terrain.Settled();
+                this.api!.Logger.Notification("AlgernonsTerrainSampler: {0} is followed: it {1}.", name, RunningModules.PartsOf(terrain));
+            }
+            catch (Exception ex)
+            {
+                this.Running.GiveUp(name);
+                this.api!.Logger.Warning("AlgernonsTerrainSampler: the module for {0} failed once the world's generators had started, so the sampler cannot tell this world's land: {1}", name, ex);
+            }
         }
+
+        if (this.startedAs == null)
+            this.startedAs = this.Running.Fingerprint;
+        else
+            this.CompareWithStart();
     }
 
-    internal static void DisposeOf(RunningModules running)
+    /// <summary>The generators have started, every one of them. False the first time, which is settled once the game runs.</summary>
+    internal bool StartedAnew()
     {
-        foreach ((_, WorldTerrain terrain) in running.All)
-            terrain.Dispose();
+        if (this.startedAs == null)
+            return false;
+
+        this.Settled();
+        return true;
+    }
+
+    private void CompareWithStart()
+        => this.NotAsStarted = this.Running.Unknown.Count > 0 ? $"{this.Running.Unknown[0]} could not be followed when the world's generators were started anew"
+            : this.Running.Fingerprint != this.startedAs ? "the terrain mods answer for other land since the world's generators were started anew"
+            : null;
+
+    internal static void DisposeOf(RunningModules running, ILogger? log)
+    {
+        foreach ((string name, WorldTerrain terrain) in running.All)
+            Try(name, terrain.Dispose, log);
+    }
+
+    // One module's failure to clear up must not keep the others from it: what they leave behind is there in the next world.
+    private static void Try(string name, System.Action clearUp, ILogger? log)
+    {
+        try
+        {
+            clearUp();
+        }
+        catch (Exception ex)
+        {
+            log?.Warning("AlgernonsTerrainSampler: the module for {0} failed to clear up after itself: {1}", name, ex);
+        }
     }
 
     public override void Dispose()
     {
         RunningModules last = this.Running;
         this.Running = RunningModules.None;
-        DisposeOf(last);
+        DisposeOf(last, this.api?.Logger);
         foreach (TerrainModule module in this.modules)
-            module.Close();
+            Try(module.Name, module.Close, this.api?.Logger);
         this.modules.Clear();
         this.api = null;
         base.Dispose();
@@ -194,4 +250,24 @@ public sealed class TerrainModules : ModSystem
             public string? TopRock(int worldX, int worldZ, int height) => topRock(worldX, worldZ, height);
         }
     }
+}
+
+/// <summary>
+/// Comes after every other mod's world generator start, to tell the modules when the generators have been started anew. The
+/// first time is the sampler's own to tell, once the game runs.
+/// </summary>
+public sealed class TerrainModulesStartedAnew : ModSystem
+{
+    public override bool ShouldLoad(EnumAppSide side) => side == EnumAppSide.Server;
+
+    public override double ExecuteOrder() => 1e6;
+
+    public override void StartServerSide(ICoreServerAPI api)
+        => api.Event.InitWorldGenerator(
+            () =>
+            {
+                if (api.ModLoader.GetModSystem<TerrainModules>().StartedAnew())
+                    api.ModLoader.GetModSystem<GenMapsSubstitutions.SamplerGenMaps>().Settle();
+            },
+            "standard");
 }

@@ -25,7 +25,7 @@ follows by itself (`AlgernonsTerrainSampler/Supported/`, a folder each) are writ
 | Adds things that stand on the land: ruins, trees, ores, caves | No. The sampler answers for the ground without them |
 | Patches `GenTerra`, changes the height after it, writes over a region's maps, or makes the land itself | **Yes** |
 
-Not sure? Run the [world check](#2-against-a-real-world) with your mod and without a module. If the heights are 99 % right,
+Not sure? Run the [world check](#2-against-a-real-world) with your mod and without a module. If it says `RESULT: good`,
 there is nothing to do.
 
 Without a module, a mod that takes `GenTerra`'s place is noticed: the log names it and the tile service stays off, because
@@ -69,6 +69,10 @@ one or two of the first four.
 | `IMakesMaps` | runs its own `GenMaps` in place of the game's | `Supported/Watersheds` |
 | `ISamplesColumns` | has a sampler of its own that answers for everything in a column | `Supported/Watersheds` |
 
+`IChangesGenTerra`, `ICutsRivers` and `IMakesMaps` are cut to the mods that have them today, and may still change within 2.x.
+The compiler says so (`SAMPLER001`): switch that off with `<NoWarn>$(NoWarn);SAMPLER001</NoWarn>` and tell us that you use
+one. The others stay as they are.
+
 A column is put together in this order:
 
 1. The region's maps: from the game's generators or `IMakesMaps`, then painted over by every `IPaintsMaps`.
@@ -77,10 +81,13 @@ A column is put together in this order:
 4. A dry sea floor is raised, as the game does last of all.
 5. The rock at that height: `INamesRock`, or else the game's strata.
 
-An answer of `ISamplesColumns` is taken as complete, so 3 and 4 are left to it.
+An answer of `ISamplesColumns` is taken as complete, so 3 and 4 are left to it, and another mod that reshapes the land beside
+it cannot be followed: the log says so, and the tile service stays off. So it is with two mods that both make the land.
 
-"Height" is always the highest solid block of the ground: what the game keeps as `IMapChunk.WorldGenTerrainHeightMap` once
-the terrain pass is done. Not soil on top, not trees, not the surface of the water.
+"Height" is always the highest solid block of the ground: what `IMapChunk.WorldGenTerrainHeightMap` holds when your generator
+is through. Not soil on top, not trees, not the surface of the water. The game's `GenBlockLayers` (order 0.4) may still
+raise a dry sea floor after that, which is step 4 and not yours to work out. A generator that changes the land after 0.4
+cannot be told to the sampler as it is.
 
 ## Three ways to ship it
 
@@ -129,7 +136,7 @@ public sealed class ExampleHillsModule : TerrainModule
     // Asked as the world generators start. Null: the mod is not here, or does nothing in this world.
     public override WorldTerrain? Open(ModuleWorld world)
         => world.FindMod("examplehills") is { } mod
-            ? new HillsTerrain(new HillShape(world.Seed, world.SeaLevel, world.MapSizeY), mod.Info.Version)
+            ? new HillsTerrain(new HillShape(world.Api.WorldManager.Seed, world.SeaLevel, world.MapSizeY), mod.Info.Version)
             : null;
 }
 
@@ -153,21 +160,35 @@ public sealed class HillsTerrain(HillShape shape, string version) : WorldTerrain
    Never the seed.
 5. **Register** it from `StartServerSide`: `api.ModLoader.GetModSystem<TerrainModules>().Register(new ExampleHillsModule())`.
 
-`ModuleWorld` has what else you may need: the seed the terrain comes from (from game 1.23 that is not `WorldManager.Seed`),
-the map's size, the landforms, the region maps.
+**The seed**: use the one your generator uses. From game 1.23 there are two. `WorldManager.Seed` is known to every player;
+the game makes its terrain from another, kept secret, and `ModuleWorld.Seed` is that one.
+
+**When things happen.** `Open` is called as the world generators start, at order 0.15: a mod of yours whose own generator starts
+later has not started yet. `WorldTerrain.Settled` comes when all have, just before the game runs; what needs your generator
+belongs there. Both come again after `/wgen regen`, with a new `WorldTerrain`. Region maps (`ModuleWorld.Map`) can be asked
+for when a column is: not earlier, and not from inside `Paint`.
+
+`ModuleWorld` has what else you may need: the map's size, the landforms, the region maps. Only worlds of the type "standard" are
+sampled at all.
 
 ## The rules
 
-Each has a check in the [test kit](#testing-it).
+The [test kit](#testing-it) checks the first, the third and the last two. The second and the fourth only show in a real world,
+and some of the third as well: see below the table.
 
 | Rule | Why |
 | --- | --- |
 | The same answer for the same column, always: in any order, after a restart, on another machine | A tile made today lies beside one made in March |
 | Only from the seed, the settings and your files. Never from which chunks exist | Players would see the land move as they walk |
-| From any thread, while the game generates chunks. If you cannot, set `AnyThread` to false | The sampler works on several threads. On the main thread alone it makes about ten tiles a minute in place of hundreds |
+| From several threads at once. If you cannot, set `AnyThread` to false | On the main thread alone the sampler makes about ten tiles a minute in place of hundreds |
 | Asking leaves no trace: no block set, nothing written into a region, no generator's random state moved | Far terrain must not change the world |
 | Throw when you cannot answer. Never return 0 or sea level | A thrown answer is tried again or shows as a gap. A wrong one is kept |
 | Quick, and without garbage: under 100 microseconds and 256 bytes a column | A tile is 16,641 columns, and the whole server stops while garbage is collected |
+
+**The game generates chunks on a thread of its own all the while, whatever `AnyThread` says.** So your answers must share
+nothing that changes with your generator: no buffer, no `Random`, no "current chunk" field. Give the module an instance of its
+own of whatever keeps such things, or lock it in both places. No check can prove this; it shows as land that is wrong once in
+a thousand chunks.
 
 For the last: reuse buffers in a `ThreadStatic` or `ThreadLocal`, use `stackalloc` for small ones, keep the last chunk's or
 region's results, and avoid LINQ and `MethodInfo.Invoke` for each column (make a delegate once in `Open`).
@@ -179,10 +200,13 @@ Three checks, from the quickest to the one that counts.
 ### 1. Without the game
 
 `ModuleCheck` asks your module for some 3,500 columns in several orders and from four threads at once, and tests every rule
-above that can be tested without a world. In a unit test:
+above that can be tested without a world. Give it a way to make a new one rather than the one: the answers have to be the same
+after a restart, when nothing is worked out yet. In a unit test:
 
 ```csharp
-IReadOnlyList<ModuleCheck.Finding> findings = ModuleCheck.Run(new HillsTerrain(new HillShape(1234, 110, 256), "1.0.0"), new ModuleCheck.World());
+IReadOnlyList<ModuleCheck.Finding> findings = ModuleCheck.Run(
+    () => new HillsTerrain(new HillShape(1234, 110, 256), "1.0.0"),
+    new ModuleCheck.World());
 Assert.All(findings, finding => Assert.True(finding.Result == ModuleCheck.Result.Passed, finding.ToString()));
 ```
 
@@ -195,19 +219,22 @@ its own, has it generate 100 chunks in four places, and compares every column wi
 player, about a minute, and your own worlds are not touched:
 
 ```powershell
-pwsh tools/worldcheck/check.ps1 -Mods path/to/mymod.zip, path/to/mymod-sampler.zip
+./tools/worldcheck/check.ps1 -Mods path/to/mymod.zip, path/to/mymod-sampler.zip
 ```
+
+(From inside PowerShell 7. Started from another shell as `pwsh check.ps1 -Mods a, b`, the list comes as one word.)
 
 ```
 [worldcheck] Example Hills: reshapes the land
 [worldcheck]   Passed: any thread: the same answers to 4 threads at once
-[worldcheck] middle: heights: 25 chunks, 25600 columns: 99.78 % exact, 99.83 % within 1 block, 99.95 % within 3; mean error 0.010, bias 0.010, worst 23 at 511937, 511990
+[worldcheck] middle: heights: 25 chunks, 25536 columns and 64 opened by caves: 100.00 % exact, 100.00 % within 1 block, 100.00 % within 3; mean error 0.000, bias 0.000, worst 0 at 0, 0
 [worldcheck] middle: top rock: 99.97 % right of 25596
 [worldcheck] RESULT: good
 ```
 
-99 of 100 columns within one block is good, and what to expect: vanilla itself comes to that, because caves that open to the
-sky take away ground the sampler answers for. The *worst* column is nearly always one of those. When it is not good,
+Expect all but a few columns to be exactly right. The sampler answers for the land without its caves, so columns whose ground
+a cave has taken away are counted apart. The check also compares the region maps the sampler works from with the world's
+own: if those differ, begin there. When it is not good,
 `columns.csv` in the check's folder has every column with both heights: a map of the error usually says what it is at a
 glance. Try a few seeds (`-Seed`) and your mod's other world heights (`-WorldHeight`); `-Keep` runs a new build against the
 same chunks.
@@ -230,6 +257,8 @@ As an operator, in the game:
 | --- | --- |
 | The log does not say "*Your Mod* is followed" | `Open` returned null, or `Register` was not called. `/terrainsampler modules` shows it |
 | "this version of *Your Mod* is not one the sampler knows" | `Open` threw; the reason is in the same line |
+| "they cannot both be followed" | Your module and another each want the last word on the land. When yours only changes what the other made, use `IReshapesLand`; beside an `ISamplesColumns` not even that is possible |
+| "no longer asked" or "not kept any more" | A module threw while the server ran, or a `/wgen regen` changed the land. Tiles are not made until the server starts again, so that none is made of both |
 | "*Your Mod* and *Another* all build this world's land" | Two modules want the same part. The first in `Order` is followed. If yours only changes what the other made, use `IReshapesLand` |
 | A bias of a few blocks everywhere | Your height is probably the first air block, or has the soil on it. The highest solid block is wanted |
 | Right on land, wrong under the sea | The dry sea floor. `IBuildsLand.GameRaisesSeaFloor` says whether the game goes over your heights afterwards |

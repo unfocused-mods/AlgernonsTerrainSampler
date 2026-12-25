@@ -11,7 +11,7 @@ public class HillsTests
     [Fact]
     public void Keeps_the_rules_for_modules()
     {
-        IReadOnlyList<ModuleCheck.Finding> findings = ModuleCheck.Run(Terrain(1234), new ModuleCheck.World());
+        IReadOnlyList<ModuleCheck.Finding> findings = ModuleCheck.Run(() => Terrain(1234), new ModuleCheck.World());
 
         Assert.All(findings, finding => Assert.True(finding.Result == ModuleCheck.Result.Passed, finding.ToString()));
     }

@@ -8,20 +8,24 @@ using Vintagestory.API.Datastructures;
 namespace AlgernonsTerrainSampler.Modules;
 
 /// <summary>
-/// The modules at work in the world, sorted by the parts they have in it. Made whole and never changed, so any thread can
-/// read it: when the world's generators are started anew there is another.
+/// The modules at work in the world, sorted by the parts they have in it. Made whole and not changed but by
+/// <see cref="GiveUp"/>, so any thread can read it: when the world's generators are started anew there is another.
 /// </summary>
 internal sealed class RunningModules
 {
     public static readonly RunningModules None = new([], [], null);
 
+    [ThreadStatic]
+    private static int painting;
+
+    private volatile string[] unknown;
+
     /// <param name="opened">The modules with something to do in this world, in their order.</param>
     /// <param name="unknown">The names of the mods whose module could not make sense of them.</param>
-    /// <param name="warn">Told of two modules that want the same thing.</param>
+    /// <param name="warn">Told of modules that want the same thing, and of one that has to be left out.</param>
     public RunningModules(IReadOnlyList<(string Name, WorldTerrain Terrain)> opened, IReadOnlyList<string> unknown, Action<string>? warn)
     {
         this.All = opened;
-        this.Unknown = unknown;
         this.Land = Only<IBuildsLand>("build this world's land");
         this.Rivers = Only<ICutsRivers>("cut this world's rivers");
         this.GenTerra = Only<IChangesGenTerra>("change the game's generator");
@@ -30,6 +34,29 @@ internal sealed class RunningModules
         this.Reshapers = [.. opened.Select(module => module.Terrain).OfType<IReshapesLand>()];
         this.Painters = [.. opened.Select(module => module.Terrain).OfType<IPaintsMaps>()];
         this.Rocks = [.. opened.Select(module => module.Terrain).OfType<INamesRock>()];
+        this.unknown = [.. unknown, .. LeftOut()];
+
+        // The modules whose part another's answer leaves no room for. The sampler's own are left as they are: which of them
+        // goes before which is looked at (a Watersheds that cuts Rivers' rivers itself, say).
+        IEnumerable<string> LeftOut()
+        {
+            WorldTerrain? builder = (this.Columns ?? this.Land ?? (object?)this.Rivers) as WorldTerrain;
+            foreach ((string name, WorldTerrain terrain) in opened)
+            {
+                if (ReferenceEquals(terrain, builder))
+                    continue;
+
+                bool noRoom = terrain is IReshapesLand && this.Columns != null;
+                bool another = builder != null && terrain is IBuildsLand or ISamplesColumns or ICutsRivers && !(IsOurs(terrain) && IsOurs(builder!));
+                if (!noRoom && !another)
+                    continue;
+
+                warn?.Invoke($"{name} {PartsOf(terrain)}, and {this.NameOf(builder!)} {PartsOf(builder!)}: they cannot both be followed, so the sampler cannot tell this world's land.");
+                yield return name;
+            }
+        }
+
+        static bool IsOurs(WorldTerrain terrain) => terrain.GetType().Namespace?.StartsWith("AlgernonsTerrainSampler.Supported", StringComparison.Ordinal) == true;
 
         T? Only<T>(string what)
             where T : class
@@ -43,7 +70,11 @@ internal sealed class RunningModules
 
     public IReadOnlyList<(string Name, WorldTerrain Terrain)> All { get; }
 
-    public IReadOnlyList<string> Unknown { get; }
+    /// <summary>The names of the mods whose part in the land cannot be told: the tile service stays off.</summary>
+    public IReadOnlyList<string> Unknown => this.unknown;
+
+    /// <summary>Whether this thread is in a module's <see cref="IPaintsMaps.Paint"/>.</summary>
+    public static bool IsPainting => painting > 0;
 
     public IBuildsLand? Land { get; }
 
@@ -74,11 +105,25 @@ internal sealed class RunningModules
     public string Fingerprint
         => string.Concat(this.All.Select(module => string.Create(CultureInfo.InvariantCulture, $"{module.Name.Length}:{module.Name}={module.Terrain.Fingerprint.Length}:{module.Terrain.Fingerprint};")));
 
+    /// <summary>Counts a module as unknown that has failed since it was opened.</summary>
+    public void GiveUp(string name) => this.unknown = [.. this.unknown, name];
+
     /// <summary>Has every module that paints do so, in order.</summary>
     public void Paint(RegionMapKind kind, IntDataMap2D map, int regionX, int regionZ)
     {
-        foreach (IPaintsMaps painter in this.Painters)
-            painter.Paint(kind, map, regionX, regionZ);
+        if (this.Painters.Length == 0)
+            return;
+
+        painting++;
+        try
+        {
+            foreach (IPaintsMaps painter in this.Painters)
+                painter.Paint(kind, map, regionX, regionZ);
+        }
+        finally
+        {
+            painting--;
+        }
     }
 
     /// <summary>What a module does here, in words, for the log and the <c>modules</c> command.</summary>

@@ -118,4 +118,88 @@ public class ModuleCheckTests
     [Fact]
     public void Painting_that_gives_the_map_another_size_fails()
         => Assert.Equal(ModuleCheck.Result.Failed, Of(new Painter((map, _) => map.Data = new int[4]), "painting").Result);
+
+    // The sampler may hold the values themselves by then.
+    [Fact]
+    public void Painting_that_gives_the_map_other_data_of_the_same_size_fails()
+        => Assert.Equal(ModuleCheck.Result.Failed, Of(new Painter((map, _) => map.Data = (int[])map.Data.Clone()), "painting").Result);
+
+    [Fact]
+    public void Painting_that_only_one_thread_at_a_time_can_do_fails()
+    {
+        int home = Environment.CurrentManagedThreadId;
+        Assert.Equal(ModuleCheck.Result.Failed, Of(new Painter((map, _) => map.Data[3] = Environment.CurrentManagedThreadId == home ? 7 : 8), "painting").Result);
+    }
+
+    // What one had worked out is no help to the next: the server has been started again.
+    [Fact]
+    public void Answers_that_change_with_a_new_one_fail()
+    {
+        int made = 0;
+        WorldTerrain Make()
+        {
+            int mine = made++;
+            return new Land((x, z) => Smooth(x, z) + mine);
+        }
+
+        Assert.Equal(ModuleCheck.Result.Failed, ModuleCheck.Run(Make, World).Single(finding => finding.Check == "any order").Result);
+        Assert.Equal(ModuleCheck.Result.Passed, Of(Make(), "any order").Result);
+    }
+
+    [Fact]
+    public void Every_one_that_is_made_is_disposed()
+    {
+        int made = 0, disposed = 0;
+        Assert.All(
+            ModuleCheck.Run(() => { made++; return new Counted(() => disposed++); }, World),
+            finding => Assert.NotEqual(ModuleCheck.Result.Failed, finding.Result));
+        Assert.True(made > 1);
+        Assert.Equal(made, disposed);
+    }
+
+    private sealed class Counted(Action disposed) : WorldTerrain, IBuildsLand
+    {
+        public override string Fingerprint => "counted";
+
+        public int Height(int worldX, int worldZ) => Smooth(worldX, worldZ);
+
+        public override void Dispose()
+        {
+            disposed();
+            base.Dispose();
+        }
+    }
+
+    private sealed class Raised(Func<int, int> reshape) : WorldTerrain, IReshapesLand
+    {
+        public override string Fingerprint => "raised";
+
+        public int Reshape(int worldX, int worldZ, int height) => reshape(height);
+    }
+
+    // Right on a plain, out of the world on a mountain.
+    [Fact]
+    public void A_reshaper_is_asked_about_sea_floor_and_mountains_too()
+    {
+        ModuleCheck.Finding finding = Of(new Raised(height => height + 60), "heights");
+        Assert.Equal(ModuleCheck.Result.Failed, finding.Result);
+        Assert.Contains("264", finding.Detail);
+        Assert.Equal(ModuleCheck.Result.Passed, Of(new Raised(height => Math.Min(height + 60, 250)), "heights").Result);
+        Assert.Equal(ModuleCheck.Result.Failed, Of(new Raised(height => height < 100 ? 0 : height), "heights").Result);
+    }
+
+    private sealed class Whole(int apart) : WorldTerrain, ISamplesColumns
+    {
+        public override string Fingerprint => "whole";
+
+        public TerrainColumnSample? Sample(int worldX, int worldZ) => new TerrainColumnSample { Height = Smooth(worldX, worldZ) + apart };
+
+        public int Height(int worldX, int worldZ) => Smooth(worldX, worldZ);
+    }
+
+    [Theory]
+    [InlineData(0, ModuleCheck.Result.Passed)]
+    [InlineData(1, ModuleCheck.Result.Failed)]
+    public void A_sampler_of_columns_has_one_height(int apart, ModuleCheck.Result expected)
+        => Assert.Equal(expected, Of(new Whole(apart), "one height").Result);
 }

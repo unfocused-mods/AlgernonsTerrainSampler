@@ -320,7 +320,7 @@ public sealed class RockStrataSampler
         IntDataMap2D provinceMap = new() { Data = provinceData, Size = provinceSize + (2 * provincePadding), TopLeftPadding = provincePadding, BottomRightPadding = provincePadding };
         this.modules.Paint(RegionMapKind.Provinces, provinceMap, regionX, regionZ);
         LerpedWeightedIndex2DMap provinces = new(
-            provinceData, provinceSize + (2 * provincePadding), TerraGenConfig.geoProvSmoothingRadius, provincePadding, provincePadding);
+            provinceMap.Data, provinceSize + (2 * provincePadding), TerraGenConfig.geoProvSmoothingRadius, provincePadding, provincePadding);
 
         int strataSize = this.regionSize / TerraGenConfig.rockStrataScale;
         const int strataPadding = 2;

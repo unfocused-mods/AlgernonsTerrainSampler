@@ -177,7 +177,7 @@ public class TerrainModulesTests
         RunningModules before = modules.Open();
 
         Assert.False(first.Disposed);
-        TerrainModules.DisposeOf(before);
+        TerrainModules.DisposeOf(before, null);
         Land second = (Land)modules.Followed[0].Terrain;
         Assert.True(first.Disposed);
         Assert.False(second.Disposed);
@@ -185,6 +185,126 @@ public class TerrainModulesTests
         modules.Dispose();
         Assert.True(second.Disposed);
         Assert.True(module.Closed);
+    }
+
+    private sealed class Whole : WorldTerrain, ISamplesColumns
+    {
+        public override string Fingerprint => "whole";
+
+        public TerrainColumnSample? Sample(int worldX, int worldZ) => null;
+
+        public int Height(int worldX, int worldZ) => 100;
+    }
+
+    private sealed class Raised : WorldTerrain, IReshapesLand
+    {
+        public override string Fingerprint => "raised";
+
+        public int Reshape(int worldX, int worldZ, int height) => height + 1;
+    }
+
+    [Fact]
+    public void A_module_there_is_no_room_for_is_not_passed_over_in_silence()
+    {
+        List<string> said = [];
+        Assert.Equal(["Hills"], new RunningModules([("Whole", new Whole()), ("Hills", new Raised())], [], said.Add).Unknown);
+        Assert.Contains(said, line => line.Contains("Hills") && line.Contains("Whole"));
+        Assert.Equal(["Other"], new RunningModules([("Mine", new Land()), ("Other", new Land())], [], null).Unknown);
+        Assert.Equal(["Mine"], new RunningModules([("Mine", new Land()), ("Whole", new Whole())], [], null).Unknown);
+
+        // Hills on land that a mod has made are what the part is for.
+        Assert.Empty(new RunningModules([("Mine", new Land()), ("Hills", new Raised()), ("Painter", new Painter("1"))], [], null).Unknown);
+    }
+
+    private sealed class Trouble(bool settling, bool disposing) : WorldTerrain, IPaintsMaps
+    {
+        public override string Fingerprint => "trouble";
+
+        public void Paint(RegionMapKind kind, IntDataMap2D map, int regionX, int regionZ) => Assert.True(RunningModules.IsPainting);
+
+        public override void Settled()
+        {
+            if (settling)
+                throw new InvalidOperationException("no generator");
+        }
+
+        public override void Dispose()
+        {
+            if (disposing)
+                throw new InvalidOperationException("already gone");
+        }
+    }
+
+    [Fact]
+    public void One_that_fails_as_the_world_settles_is_unknown_and_the_rest_go_on()
+    {
+        TerrainModules modules = this.Started();
+        modules.Register(new Module("Broken", () => new Trouble(settling: true, disposing: false)));
+        modules.Register(new Module("Good", () => new Painter("1")));
+        modules.BeforeGenerators();
+        _ = modules.Open();
+        modules.Settled();
+
+        Assert.Equal(["Broken"], modules.NotFollowed);
+        Assert.Contains(this.log, line => line.Contains("Broken") && line.Contains("no generator"));
+        Assert.Contains(this.log, line => line.Contains("Good is followed"));
+    }
+
+    [Fact]
+    public void One_that_fails_to_clear_up_does_not_keep_the_others_from_it()
+    {
+        TerrainModules modules = this.Started();
+        Land land = new();
+        Module last = new("Last", () => land);
+        modules.Register(new Module("Broken", () => new Trouble(settling: false, disposing: true), order: 0.1));
+        modules.Register(last);
+        modules.BeforeGenerators();
+        _ = modules.Open();
+        modules.Dispose();
+
+        Assert.True(land.Disposed);
+        Assert.True(last.Closed);
+    }
+
+    [Fact]
+    public void Painting_is_known_as_such_and_only_while_it_lasts()
+    {
+        RunningModules running = new([("Painter", new Trouble(settling: false, disposing: false))], [], null);
+        Assert.False(RunningModules.IsPainting);
+        running.Paint(RegionMapKind.Climate, new IntDataMap2D { Data = new int[1], Size = 1 }, 0, 0);
+        Assert.False(RunningModules.IsPainting);
+    }
+
+    // Tiles are kept under the identity the server started with: /wgen regen must not put other land among them.
+    [Theory]
+    [InlineData("1", null)]
+    [InlineData("2", "other land")]
+    [InlineData("", "could not be followed")]
+    public void Generators_started_anew_must_make_the_same_land_for_it_to_be_kept(string fingerprint, string? expected)
+    {
+        string now = "1";
+        TerrainModules modules = this.Started();
+        modules.Register(new Module("Mine", () => new Land(now)));
+        modules.BeforeGenerators();
+        _ = modules.Open();
+        Assert.False(modules.StartedAnew());   // the first start, which the sampler settles itself
+        Assert.DoesNotContain(this.log, line => line.Contains("is followed"));
+        modules.Settled();
+        Assert.Null(modules.NotAsStarted);
+
+        now = fingerprint;
+        _ = modules.Open();
+        Assert.True(modules.StartedAnew());
+        if (expected == null)
+            Assert.Null(modules.NotAsStarted);
+        else
+            Assert.Contains(expected, modules.NotAsStarted);
+
+        // And back, once it does again.
+        now = "1";
+        _ = modules.Open();
+        Assert.True(modules.StartedAnew());
+        Assert.Null(modules.NotAsStarted);
     }
 
     [Fact]

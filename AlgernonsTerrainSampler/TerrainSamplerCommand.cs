@@ -188,8 +188,7 @@ public class TerrainSamplerCommand(TerrainSamplerMod mod)
 
     /// <summary>
     /// Compares the map regions round the caller that the world has generated with the sampler's own maps of them: the
-    /// climate, upheaval, ocean, landform, forest and shrub maps the sampler reads. A region the game forced a landform or
-    /// climate into (story structures) differs there, since the sampler does not apply those.
+    /// climate, upheaval, ocean, landform, forest and shrub maps the sampler reads.
     /// </summary>
     public TextCommandResult CmdMapCheck(TextCommandCallingArgs args)
     {
@@ -206,43 +205,15 @@ public class TerrainSamplerCommand(TerrainSamplerMod mod)
         int regionSize = api.WorldManager.RegionSize;
         int centreX = (int)position.X / regionSize;
         int centreZ = (int)position.Z / regionSize;
-        string[] names = ["climate", "upheaval", "ocean", "landform", "forest", "shrub"];
-        int[] same = new int[names.Length];
-        int[] cells = new int[names.Length];
-        int[] cellsDiffer = new int[names.Length];
-        int regions = 0;
-        for (int rz = centreZ - radius; rz <= centreZ + radius; rz++)
-        {
-            for (int rx = centreX - radius; rx <= centreX + radius; rx++)
-            {
-                IMapRegion saved = api.WorldManager.GetMapRegion(rx, rz);
-                if (saved == null)
-                    continue;
-
-                regions++;
-                TerrainSamplerGenTerra.RegionMaps ours = genTerra.MapsOfRegion(new RegionMapCoordinate(rx, rz), maps);
-                IntDataMap2D[] mine = [ours.Climate, ours.Upheaval, ours.Ocean, ours.Landform, ours.Forest, ours.Shrub];
-                IntDataMap2D[] theirs = [saved.ClimateMap, saved.UpheavelMap, saved.OceanMap, saved.LandformMap, saved.ForestMap, saved.ShrubMap];
-                for (int i = 0; i < names.Length; i++)
-                {
-                    int[] a = mine[i]?.Data ?? [];
-                    int[] b = theirs[i]?.Data ?? [];
-                    int differ = a.Length == b.Length ? a.Where((value, at) => value != b[at]).Count() : Math.Max(a.Length, b.Length);
-                    cells[i] += Math.Max(a.Length, b.Length);
-                    cellsDiffer[i] += differ;
-                    same[i] += differ == 0 ? 1 : 0;
-                }
-            }
-        }
-
-        if (regions == 0)
+        IReadOnlyList<WorldCheck.Map> compared = WorldCheck.CompareMaps(api, WorldCheck.Around(centreX, centreZ, radius));
+        if (compared[0].Regions == 0)
             return TextCommandResult.Error("No map region round you has been generated yet.");
 
         StringBuilder sb = new();
         _ = sb.AppendLine(maps.Describe());
-        _ = sb.AppendLine($"The sampler's maps against the world's own, {regions} generated map regions:");
-        for (int i = 0; i < names.Length; i++)
-            _ = sb.AppendLine($"  {names[i]}: identical in {same[i]} of {regions} regions; {cellsDiffer[i]} of {cells[i]} cells differ");
+        _ = sb.AppendLine($"The sampler's maps against the world's own, {compared[0].Regions} generated map regions:");
+        foreach (WorldCheck.Map map in compared)
+            _ = sb.AppendLine($"  {map.Kind}: identical in {map.Same} of {map.Regions} regions; {map.Differ} of {map.Values} cells differ");
 
         return TextCommandResult.Success(sb.ToString());
     }
@@ -301,7 +272,7 @@ public class TerrainSamplerCommand(TerrainSamplerMod mod)
         {
             _ = sb.AppendLine($"{name}:");
             foreach (ModuleCheck.Finding finding in ModuleCheck.Run(
-                terrain, new ModuleCheck.World(world.MapSizeX, world.MapSizeY, world.MapSizeZ, world.RegionSize) { Around = [here, (here.X + 3000, here.Z)] }))
+                terrain, new ModuleCheck.World { MapSizeX = world.MapSizeX, MapSizeY = world.MapSizeY, MapSizeZ = world.MapSizeZ, RegionSize = world.RegionSize, Around = [here, (here.X + 3000, here.Z)] }))
                 _ = sb.AppendLine($"  {finding}");
         }
 
