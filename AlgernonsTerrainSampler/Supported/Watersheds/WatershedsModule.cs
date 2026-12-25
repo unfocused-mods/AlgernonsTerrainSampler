@@ -12,11 +12,13 @@ namespace AlgernonsTerrainSampler.Supported.Watersheds;
 
 /// <summary>
 /// Watersheds, which has a sampler of its own for its land before its streams: the sampler asks that. Its own streams
-/// are left out, because they depend on what has been generated already.
+/// are left out, because they depend on what has been generated already. So is the forest it plants along their banks: it
+/// raises the region's forest map there while it generates a chunk, so tools/worldcheck finds that map not the same near one.
 /// </summary>
 /// <remarks>
 /// The files beside this one each mend one difference between what Watersheds answers and what it generates:
-/// <see cref="WatershedsSeaFloor"/>, <see cref="WatershedsRivers"/> and <see cref="WatershedsSlopeSeed"/>; <see cref="WatershedsThreads"/>
+/// <see cref="WatershedsSeaFloor"/>, <see cref="WatershedsRivers"/>, <see cref="WatershedsSlopeSeed"/> and
+/// <see cref="WatershedsForcedPlaces"/>; <see cref="WatershedsThreads"/>
 /// sees to its being asked from several threads. Were Watersheds to register a module of its own, all of them could go.
 /// </remarks>
 internal sealed class WatershedsModule : TerrainModule
@@ -111,11 +113,13 @@ internal sealed class WatershedsModule : TerrainModule
     }
 }
 
-internal sealed class WatershedsTerrain : WorldTerrain, ISamplesColumns, IMakesMaps
+internal sealed class WatershedsTerrain : WorldTerrain, ISamplesColumns, IMakesMaps, IPaintsMaps
 {
     private readonly ModuleWorld world;
     private readonly WatershedsModule.Found found;
     private readonly ModSystem? maps;
+    private readonly WatershedsForcedPlaces? forced;
+    private readonly string version;
     private readonly System.Func<int, int, int> height;
     private bool anyThread;
 
@@ -126,13 +130,16 @@ internal sealed class WatershedsTerrain : WorldTerrain, ISamplesColumns, IMakesM
         this.height = found.ErodedHeight ?? found.Height;
         this.anyThread = found.AnyThread;
         this.maps = world.FindSystem("Watersheds.WorldGen.GenMapsReplacement.WatershedsGenMaps");
-        this.Fingerprint = $"watersheds {world.FindMod("watersheds")?.Info.Version}{(found.Column == null ? " heights only" : "")}";
+        this.forced = WatershedsForcedPlaces.TryCreate(this.maps);
+        this.version = $"watersheds {world.FindMod("watersheds")?.Info.Version}{(found.Column == null ? " heights only" : "")}";
+        if (this.forced == null)
+            world.Warn("this version forces the land at story structures in a way the sampler does not know, so the maps near them are not the world's; the heights are.");
 
         // Its generators have just been made, or made again (/wgen regen): its systems start before the sampler's.
         _ = WatershedsThreads.SeparateClimateNoise(this.maps);
     }
 
-    public override string Fingerprint { get; }
+    public override string Fingerprint => $"{this.version} {this.forced?.Fingerprint()}";
 
     public override bool AnyThread => this.anyThread;
 
@@ -163,6 +170,8 @@ internal sealed class WatershedsTerrain : WorldTerrain, ISamplesColumns, IMakesM
         };
         return field == null ? null : this.maps?.GetType().GetField(field, BindingFlags.Public | BindingFlags.Instance)?.GetValue(this.maps) as MapLayerBase;
     }
+
+    public void Paint(RegionMapKind kind, IntDataMap2D map, int regionX, int regionZ) => this.forced?.Paint(kind, map, regionX, regionZ, this.world.RegionSize);
 
     public TerrainColumnSample? Sample(int worldX, int worldZ)
     {

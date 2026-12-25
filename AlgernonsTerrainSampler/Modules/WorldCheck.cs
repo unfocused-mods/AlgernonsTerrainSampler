@@ -165,6 +165,12 @@ public static class WorldCheck
 
         public int Differ { get; init; }
 
+        /// <summary>Where the values that differ lie, as the corners of the rectangle round them, in blocks; both 0, 0 with none.</summary>
+        public ((int X, int Z) From, (int X, int Z) To) Where { get; init; }
+
+        /// <summary>The first that differs: the sampler's value, and the world's.</summary>
+        public (int Ours, int World) First { get; init; }
+
         public bool Good => this.Differ == 0;
     }
 
@@ -183,6 +189,9 @@ public static class WorldCheck
         ];
         int seen = 0;
         int[] same = new int[kinds.Length], values = new int[kinds.Length], differ = new int[kinds.Length];
+        var where = new ((int X, int Z) From, (int X, int Z) To)[kinds.Length];
+        var first = new (int Ours, int World)[kinds.Length];
+        int regionSize = api.WorldManager.RegionSize;
         foreach ((int rx, int rz) in regions.Distinct())
         {
             if (api.WorldManager.GetMapRegion(rx, rz) is not { } region)
@@ -192,16 +201,32 @@ public static class WorldCheck
             TerrainSamplerGenTerra.RegionMaps maps = genTerra.MapsOfRegion(new RegionMapCoordinate(rx, rz), genTerra.Maps);
             for (int i = 0; i < kinds.Length; i++)
             {
-                int[] ours = kinds[i].Ours(maps)?.Data ?? [], theirs = kinds[i].World(region)?.Data ?? [];
-                int length = Math.Max(ours.Length, theirs.Length);
-                int off = ours.Length == theirs.Length ? ours.Where((value, at) => value != theirs[at]).Count() : length;
+                IntDataMap2D? theirMap = kinds[i].World(region);
+                int[] ours = kinds[i].Ours(maps)?.Data ?? [], theirs = theirMap?.Data ?? [];
+                int length = Math.Max(ours.Length, theirs.Length), off = ours.Length == theirs.Length ? 0 : length;
+                for (int at = 0; theirMap is { InnerSize: > 0 } && ours.Length == theirs.Length && at < length; at++)
+                {
+                    if (ours[at] == theirs[at])
+                        continue;
+
+                    // A map's first columns and rows are its neighbour's (the padding), and one of its values is several blocks.
+                    int blocks = regionSize / theirMap.InnerSize;
+                    int x = (rx * regionSize) + (((at % theirMap.Size) - theirMap.TopLeftPadding) * blocks);
+                    int z = (rz * regionSize) + (((at / theirMap.Size) - theirMap.TopLeftPadding) * blocks);
+                    if (differ[i] + off == 0)
+                        (where[i], first[i]) = (((x, z), (x + blocks, z + blocks)), (ours[at], theirs[at]));
+
+                    where[i] = ((Math.Min(where[i].From.X, x), Math.Min(where[i].From.Z, z)), (Math.Max(where[i].To.X, x + blocks), Math.Max(where[i].To.Z, z + blocks)));
+                    off++;
+                }
+
                 values[i] += length;
                 differ[i] += off;
                 same[i] += off == 0 ? 1 : 0;
             }
         }
 
-        return [.. kinds.Select((kind, i) => new Map { Kind = kind.Kind, Regions = seen, Same = same[i], Values = values[i], Differ = differ[i] })];
+        return [.. kinds.Select((kind, i) => new Map { Kind = kind.Kind, Regions = seen, Same = same[i], Values = values[i], Differ = differ[i], Where = where[i], First = first[i] })];
     }
 
     /// <summary>The chunk columns within <paramref name="radius"/> of one.</summary>

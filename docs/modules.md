@@ -62,7 +62,7 @@ one or two of the first four.
 | --- | --- | --- |
 | `IBuildsLand` | makes the land in place of the game's generator | `Supported/Earth`, `Supported/AlpineStory` |
 | `IReshapesLand` | changes the height the game (or another mod) has made | `examples/ExampleHillsSampler` |
-| `IPaintsMaps` | writes over a region's climate, upheaval, ocean, landform, forest, shrub or province map | `Supported/RealisticWorlds` |
+| `IPaintsMaps` | writes over a region's climate, upheaval, ocean, landform, forest, shrub or province map | `Supported/RealisticWorlds`, `Supported/Watersheds` |
 | `INamesRock` | makes its land of a rock the game's strata do not name | `Supported/AlpineStory` |
 | `IChangesGenTerra` | patches the arithmetic inside `GenTerra` | `Supported/TerraPrety` |
 | `ICutsRivers` | keeps vanilla's land and cuts valleys and channels into it | `Supported/Rivers` |

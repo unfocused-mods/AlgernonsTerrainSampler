@@ -111,7 +111,7 @@ public sealed class WorldCheckSystem : ModSystem
         foreach (WorldCheck.Map map in WorldCheck.CompareMaps(this.api, this.squares.SelectMany(square => square.Chunks).Select(chunk => (chunk.X / regionChunks, chunk.Z / regionChunks))))
         {
             good &= map.Good;
-            this.Log(string.Create(CultureInfo.InvariantCulture, $"{map.Kind} map: {(map.Good ? "the same" : $"NOT the same: {map.Differ} of {map.Values} values differ")} in {map.Regions} regions"));
+            this.Log(string.Create(CultureInfo.InvariantCulture, $"{map.Kind} map: {(map.Good ? "the same" : $"NOT the same: {map.Differ} of {map.Values} values differ, from {map.Where.From.X}, {map.Where.From.Z} to {map.Where.To.X}, {map.Where.To.Z}, the first {map.First.Ours} where the world has {map.First.World}")} in {map.Regions} regions"));
         }
 
         this.WriteColumns(sampler);

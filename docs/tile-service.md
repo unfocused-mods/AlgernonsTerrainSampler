@@ -110,8 +110,9 @@ Two things about its erosion. The slopes behind it are read from places picked b
 start to the next, in the land as in the samples, and the identity below changed with them, so the saved tiles were thrown
 away. The sampler puts a hash without the salt in its place, for the world generation too. And the slopes are worked out as
 for the world, dry sea floor and all, even when a sample asks for them: on a dry sea floor 123 of 3,200 samples were wrong
-without that and none with it. What is left is a block or two beside some streams, whose course depends on the order chunks
-are made in.
+without that and none with it. What is left is its streams, whose course depends on the order chunks are made in: the ground in a
+stream's bed, up to 11 blocks lower than the sampler says, and the forest map along its banks, which Watersheds raises while it
+generates.
 
 The places forced to be land, which the copy of the ocean generator needs, are read from its list.
 `/terrainsampler mapcheck` compares the sampler's maps with the ones the world saved, region by region. A world
