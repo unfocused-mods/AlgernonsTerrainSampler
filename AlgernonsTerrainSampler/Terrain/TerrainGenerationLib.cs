@@ -373,7 +373,7 @@ public static class TerrainGenerationLib
         Dictionary<(int X, int Z), RegionAtHand> regions = atHand.Regions;
         if (!regions.TryGetValue((regionCoordinate.X, regionCoordinate.Z), out RegionAtHand region))
         {
-            IntDataMap2D landforms = maps.LandformMap(regionCoordinate, regionSize);
+            IntDataMap2D landforms = maps.LandformsBuiltFrom(regionCoordinate, regionSize);
             region = new RegionAtHand
             {
                 Landforms = landforms,

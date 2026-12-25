@@ -18,14 +18,23 @@ namespace AlgernonsTerrainSampler.Supported.TerraPrety;
 /// <item>the land is made as for a world 64 blocks lower: the noise scale, the octave count and the ocean's depth;</item>
 /// <item>a region's upheaval map is replaced by the uplift its landform layer works out for its mountain ranges, at the
 /// landform map's scale and padding, and is added to the height distortion as it is, without vanilla's noise;</item>
-/// <item>the sea floor of dry places is not raised.</item>
+/// <item>the sea floor of dry places is not raised;</item>
+/// <item>the land near a story place is not the flat ground the place asks for. Terra Prety looks the region's landforms up
+/// while the region is made, which puts them where <c>GenTerra</c> keeps them, and the game flattens the region's map only
+/// afterwards. So it is for every chunk made before the server restarts; from then on the saved map is read, flat ground
+/// included, and a chunk made at a later start than its region has that. The sampler answers for the former: a region is made
+/// with the first of its chunks, so that is nearly all of the land.</item>
 /// </list>
 /// The landforms' own thresholds need nothing: the sampler loads them through <c>LandformVariant.Init</c>, which is patched.
 /// </remarks>
 internal sealed class TerraPretyModule : TerrainModule
 {
+    /// <summary>Raised when the sampler's answers for the same Terra Prety change, so that tiles kept from before go.</summary>
+    private const string Revision = "2";
+
     private const string LandformLayerType = "TerraPrety.LandformHeights.MapLayerLandformsSmooth";
     private const string LandformNoiseType = "TerraPrety.LandformHeights.LandformHeightNoise";
+    private const string UpheavalHandlerType = "TerraPrety.ContinentalUpheaval.ContinentalUpheavalHandler";
 
     public override string Name => "Terra Prety";
 
@@ -42,17 +51,20 @@ internal sealed class TerraPretyModule : TerrainModule
         if (upliftData.ReturnType != typeof(IntDataMap2D))
             throw new MissingMethodException(LandformNoiseType, "GetUpliftData");
 
-        return new TerraPretyTerrain((int)loweredBy, landformLayer, landformNoise, upliftData, "terraprety " + world.FindMod("terraprety")?.Info.Version);
+        bool looksUpEarly = assembly.GetType(UpheavalHandlerType)?.GetMethod("GetOrLoadLerpedLandformMapFromRegion", BindingFlags.Public | BindingFlags.Static) != null;
+        return new TerraPretyTerrain((int)loweredBy, landformLayer, landformNoise, upliftData, looksUpEarly, Revision + " terraprety " + world.FindMod("terraprety")?.Info.Version);
     }
 }
 
-internal sealed class TerraPretyTerrain(int loweredBy, Type landformLayer, FieldInfo landformNoise, MethodInfo upliftData, string fingerprint) : WorldTerrain, IChangesGenTerra
+internal sealed class TerraPretyTerrain(int loweredBy, Type landformLayer, FieldInfo landformNoise, MethodInfo upliftData, bool looksUpEarly, string fingerprint) : WorldTerrain, IChangesGenTerra
 {
     public override string Fingerprint => fingerprint;
 
     public int LowersWorldBy => loweredBy;
 
     public bool LeavesSeaFloor => true;
+
+    public bool BuildsBeforeForcedPlaces => looksUpEarly;
 
     /// <summary>The upheaval maps Terra Prety gives its regions, from its landform layer; null if that is another layer.</summary>
     public MapLayerBase? UpheavalFrom(MapLayerBase landforms)

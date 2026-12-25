@@ -127,6 +127,12 @@ public interface IChangesGenTerra
 
     /// <summary>Whether the game's raising of dry sea floors is taken out. Holds whoever builds the land.</summary>
     bool LeavesSeaFloor => false;
+
+    /// <summary>
+    /// Whether the land is built from a region's landforms as the landform generator made them: without the flat ground the
+    /// game's story places ask for, and without what is painted over the map later. The region's map itself has both.
+    /// </summary>
+    bool BuildsBeforeForcedPlaces => false;
 }
 
 /// <summary>
