@@ -107,7 +107,7 @@ public sealed partial class TerrainTileSystem
             return;
         }
 
-        if (TerrainMakers.Unknown(api, mod) is { } maker)
+        if (Modules.LandMakers.Unknown(api, mod.GenTerra.Modules) is { } maker)
         {
             this.SetUnavailable($"This world's terrain is not one the sampler knows: {maker} builds the land in place of the game.");
             api.Logger.Notification("{0}", LogPrefix + "terrain tile service off: " + this.UnavailableReason);
@@ -141,10 +141,10 @@ public sealed partial class TerrainTileSystem
         int workers = this.config.Workers > 0 ? this.config.Workers
             : api.Server.IsDedicated ? 1 : Math.Clamp(Environment.ProcessorCount - 4, 1, 4);
 
-        // Watersheds is sampled on the workers where its own workers do the same (WatershedsThreads). A version that has not
-        // what they rely on is sampled on the main thread, a few milliseconds a tick: about ten tiles a minute. Encoding and
-        // writing run on the workers either way.
-        bool mainThread = mod.WatershedsLoaded && !mod.WatershedsOnAnyThread;
+        // A module says whether its mod may be asked from the workers. One that may not is sampled on the main thread, a few
+        // milliseconds a tick: about ten tiles a minute. Encoding and writing run on the workers either way.
+        string onlyMain = string.Join(" and ", mod.GenTerra.Modules.MainThreadOnly);
+        bool mainThread = onlyMain.Length > 0;
         this.service = new TerrainTileService(
             api.WorldManager.MapSizeX,
             api.WorldManager.MapSizeZ,
@@ -166,7 +166,7 @@ public sealed partial class TerrainTileSystem
 
         api.Logger.Notification("{0}", LogPrefix + string.Create(
             CultureInfo.InvariantCulture,
-            $"terrain tile service ready: {workers} worker(s){(mainThread ? ", sampling on the main thread for Watersheds" : "")}, disk cache {(disk == null ? "off" : $"{this.config.DiskCacheMegabytes} MiB")}, network sampling {(this.config.NetworkSampling ? "on" : "off")}, identity {identity[..12]}{(TerrainTileHandover.Old ? $"; tiles handed over as before 2.0.0-dev.4, by {TerrainTileHandover.Switch}" : "")}."));
+            $"terrain tile service ready: {workers} worker(s){(mainThread ? $", sampling on the main thread for {onlyMain}" : "")}, disk cache {(disk == null ? "off" : $"{this.config.DiskCacheMegabytes} MiB")}, network sampling {(this.config.NetworkSampling ? "on" : "off")}, identity {identity[..12]}{(TerrainTileHandover.Old ? $"; tiles handed over as before 2.0.0-dev.4, by {TerrainTileHandover.Switch}" : "")}."));
     }
 
     private void StopService()

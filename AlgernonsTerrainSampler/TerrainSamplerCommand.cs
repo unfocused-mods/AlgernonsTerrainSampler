@@ -9,6 +9,7 @@ using Vintagestory.API.MathTools;
 using Vintagestory.API.Server;
 using Vintagestory.ServerMods;
 using AlgernonsTerrainSampler.GenMapsSubstitutions;
+using AlgernonsTerrainSampler.Modules;
 using AlgernonsTerrainSampler.Terrain;
 using static AlgernonsTerrainSampler.Terrain.TerrainGenerationLib;
 
@@ -242,6 +243,67 @@ public class TerrainSamplerCommand(TerrainSamplerMod mod)
         _ = sb.AppendLine($"The sampler's maps against the world's own, {regions} generated map regions:");
         for (int i = 0; i < names.Length; i++)
             _ = sb.AppendLine($"  {names[i]}: identical in {same[i]} of {regions} regions; {cellsDiffer[i]} of {cells[i]} cells differ");
+
+        return TextCommandResult.Success(sb.ToString());
+    }
+
+    /// <summary>The terrain mods followed in this world, and what each does to its land.</summary>
+    public TextCommandResult CmdModules(TextCommandCallingArgs args)
+    {
+        RunningModules running = mod.GenTerra?.Modules;
+        if (running == null)
+            return TextCommandResult.Error("The sampler has not started.");
+
+        StringBuilder sb = new();
+        foreach (string name in running.Unknown)
+            _ = sb.AppendLine($"{name}: not a version the sampler knows (see the server log), so this world cannot be sampled.");
+        foreach ((string name, WorldTerrain terrain) in running.All)
+            _ = sb.AppendLine($"{name}: {RunningModules.PartsOf(terrain)}{(terrain.AnyThread ? "" : ", on the main thread only")} ({terrain.Fingerprint})");
+        return TextCommandResult.Success(sb.Length == 0 ? "No terrain mod that needs following: the land is made by the game's own generators." : sb.ToString());
+    }
+
+    /// <summary>The sampled heights against those of the generated chunks round the caller.</summary>
+    public TextCommandResult CmdHeightCheck(TextCommandCallingArgs args)
+    {
+        if (args.Caller.Entity?.Pos is not EntityPos position)
+            return TextCommandResult.Error("Run it as a player: it checks the chunks round you.");
+
+        // At most 17 x 17 chunks, about 300,000 columns sampled on the main thread.
+        int radius = Math.Clamp((int?)args[0] ?? 4, 0, 8);
+        try
+        {
+            WorldCheck.Heights heights = WorldCheck.CompareHeights(
+                (ICoreServerAPI)args.Caller.Entity.Api,
+                (x, z) => mod.SampleColumnOrThrow(new WorldMapCoordinate(x, z)).Height,
+                WorldCheck.Around((int)position.X / Mapping.CHUNK_SIZE, (int)position.Z / Mapping.CHUNK_SIZE, radius));
+            return TextCommandResult.Success($"Sampled heights against the world's, {heights}.");
+        }
+        catch (Exception ex)
+        {
+            return TextCommandResult.Error($"The sampler failed: {ex.GetBaseException().Message}");
+        }
+    }
+
+    /// <summary>Every followed mod's module against the rules for modules, round the caller or the map's middle.</summary>
+    public TextCommandResult CmdModuleCheck(TextCommandCallingArgs args)
+    {
+        TerrainSamplerGenTerra genTerra = mod.GenTerra;
+        if (genTerra?.IsReady != true)
+            return TextCommandResult.Error("The sampler is not ready for this world (see the server log).");
+        if (genTerra.Modules.All.Count == 0)
+            return TextCommandResult.Success("No terrain mod is followed in this world, so there is no module to check.");
+
+        IWorldManagerAPI world = genTerra.WorldManager;
+        EntityPos position = args.Caller.Entity?.Pos;
+        (int X, int Z) here = position == null ? (world.MapSizeX / 2, world.MapSizeZ / 2) : ((int)position.X, (int)position.Z);
+        StringBuilder sb = new();
+        foreach ((string name, WorldTerrain terrain) in genTerra.Modules.All)
+        {
+            _ = sb.AppendLine($"{name}:");
+            foreach (ModuleCheck.Finding finding in ModuleCheck.Run(
+                terrain, new ModuleCheck.World(world.MapSizeX, world.MapSizeY, world.MapSizeZ, world.RegionSize) { Around = [here, (here.X + 3000, here.Z)] }))
+                _ = sb.AppendLine($"  {finding}");
+        }
 
         return TextCommandResult.Success(sb.ToString());
     }

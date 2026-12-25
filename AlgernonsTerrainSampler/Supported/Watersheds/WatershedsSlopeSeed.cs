@@ -6,7 +6,7 @@ using System.Reflection;
 using System.Reflection.Emit;
 using HarmonyLib;
 
-namespace AlgernonsTerrainSampler;
+namespace AlgernonsTerrainSampler.Supported.Watersheds;
 
 /// <summary>
 /// Gives the slopes behind Watersheds' erosion the same sample places in every process.

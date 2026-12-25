@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using AlgernonsTerrainSampler.Supported.Watersheds;
 
 namespace AlgernonsTerrainSampler.Tests;
 

@@ -6,7 +6,7 @@ using HarmonyLib;
 using Vintagestory.API.Server;
 using Vintagestory.ServerMods;
 
-namespace AlgernonsTerrainSampler;
+namespace AlgernonsTerrainSampler.Supported.Watersheds;
 
 /// <summary>
 /// The beds of the Rivers mod's rivers in a world Watersheds makes. Watersheds' world generation cuts them by one rule

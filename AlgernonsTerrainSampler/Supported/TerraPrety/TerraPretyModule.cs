@@ -1,12 +1,12 @@
 #nullable enable
 using System;
 using System.Reflection;
+using AlgernonsTerrainSampler.Modules;
 using Vintagestory.API.Common;
 using Vintagestory.API.Datastructures;
-using Vintagestory.API.Server;
 using Vintagestory.ServerMods;
 
-namespace AlgernonsTerrainSampler;
+namespace AlgernonsTerrainSampler.Supported.TerraPrety;
 
 /// <summary>
 /// What Terra Prety changes in the height arithmetic of vanilla's <c>GenTerra</c>, for the sampler to do the same. Its map
@@ -22,51 +22,41 @@ namespace AlgernonsTerrainSampler;
 /// </list>
 /// The landforms' own thresholds need nothing: the sampler loads them through <c>LandformVariant.Init</c>, which is patched.
 /// </remarks>
-public sealed class TerraPretyCompatibility
+internal sealed class TerraPretyModule : TerrainModule
 {
-    private const string ModSystemType = "TerraPrety.TerraPretyModSystem";
     private const string LandformLayerType = "TerraPrety.LandformHeights.MapLayerLandformsSmooth";
     private const string LandformNoiseType = "TerraPrety.LandformHeights.LandformHeightNoise";
 
-    private readonly Type landformLayer;
-    private readonly FieldInfo landformNoise;
-    private readonly MethodInfo upliftData;
+    public override string Name => "Terra Prety";
 
-    private TerraPretyCompatibility(int loweredBy, Type landformLayer, FieldInfo landformNoise, MethodInfo upliftData)
+    public override WorldTerrain? Open(ModuleWorld world)
     {
-        this.LoweredBy = loweredBy;
-        this.landformLayer = landformLayer;
-        this.landformNoise = landformNoise;
-        this.upliftData = upliftData;
-    }
-
-    /// <summary>How many blocks lower the world is for the terrain's arithmetic.</summary>
-    public int LoweredBy { get; }
-
-    /// <summary>For this world, or null without Terra Prety, or with one that does not have what is read here.</summary>
-    public static TerraPretyCompatibility? TryCreate(ICoreServerAPI api)
-    {
-        ModSystem? system = api.ModLoader.GetModSystem(ModSystemType);
-        if (system == null)
+        if (world.FindSystem("TerraPrety.TerraPretyModSystem") is not { } system)
             return null;
 
         Assembly assembly = system.GetType().Assembly;
-        object? loweredBy = system.GetType().GetField("NumBlocksLowerWorldBy", BindingFlags.Public | BindingFlags.Static)?.GetValue(null);
-        Type? landformLayer = assembly.GetType(LandformLayerType);
-        FieldInfo? landformNoise = landformLayer?.GetField("noiseLandforms", BindingFlags.Public | BindingFlags.Static);
-        MethodInfo? upliftData = assembly.GetType(LandformNoiseType)?.GetMethod("GetUpliftData", BindingFlags.Public | BindingFlags.Instance, Type.EmptyTypes);
-        if (loweredBy is int blocks && landformLayer != null && landformNoise != null && upliftData?.ReturnType == typeof(IntDataMap2D))
-            return new TerraPretyCompatibility(blocks, landformLayer, landformNoise, upliftData);
+        object loweredBy = ModuleWorld.Need(system.GetType().GetField("NumBlocksLowerWorldBy", BindingFlags.Public | BindingFlags.Static)?.GetValue(null), "NumBlocksLowerWorldBy");
+        Type landformLayer = ModuleWorld.Need(assembly.GetType(LandformLayerType), LandformLayerType);
+        FieldInfo landformNoise = ModuleWorld.Need(landformLayer.GetField("noiseLandforms", BindingFlags.Public | BindingFlags.Static), "noiseLandforms");
+        MethodInfo upliftData = ModuleWorld.Need(assembly.GetType(LandformNoiseType)?.GetMethod("GetUpliftData", BindingFlags.Public | BindingFlags.Instance, Type.EmptyTypes), "GetUpliftData");
+        if (upliftData.ReturnType != typeof(IntDataMap2D))
+            throw new MissingMethodException(LandformNoiseType, "GetUpliftData");
 
-        api.Logger.Warning(
-            "AlgernonsTerrainSampler: this version of Terra Prety ({0}) is not one the sampler knows, so its heights will not match the world's.",
-            api.ModLoader.GetMod("terraprety")?.Info?.Version ?? "unknown");
-        return null;
+        return new TerraPretyTerrain((int)loweredBy, landformLayer, landformNoise, upliftData, "terraprety " + world.FindMod("terraprety")?.Info.Version);
     }
+}
+
+internal sealed class TerraPretyTerrain(int loweredBy, Type landformLayer, FieldInfo landformNoise, MethodInfo upliftData, string fingerprint) : WorldTerrain, IChangesGenTerra
+{
+    public override string Fingerprint => fingerprint;
+
+    public int LowersWorldBy => loweredBy;
+
+    public bool LeavesSeaFloor => true;
 
     /// <summary>The upheaval maps Terra Prety gives its regions, from its landform layer; null if that is another layer.</summary>
-    public MapLayerBase? UpliftLayer(MapLayerBase? landforms)
-        => landforms?.GetType() == this.landformLayer ? new Uplift(landforms, this.landformNoise, this.upliftData) : null;
+    public MapLayerBase? UpheavalFrom(MapLayerBase landforms)
+        => landforms.GetType() == landformLayer ? new Uplift(landforms, landformNoise, upliftData) : null;
 
     /// <summary>
     /// The uplift of a region: a by-product of generating its landform map, which Terra Prety keeps for the generating

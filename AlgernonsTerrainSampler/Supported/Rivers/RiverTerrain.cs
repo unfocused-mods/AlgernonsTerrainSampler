@@ -7,6 +7,7 @@ using System.Linq;
 using System.Reflection;
 using System.Runtime.ExceptionServices;
 using System.Text.Json;
+using AlgernonsTerrainSampler.Modules;
 using AlgernonsTerrainSampler.Terrain;
 using ModSystem = Vintagestory.API.Common.ModSystem;
 using Vintagestory.API.Config;
@@ -16,16 +17,25 @@ using Vintagestory.ServerMods;
 using Vintagestory.ServerMods.NoObf;
 using static AlgernonsTerrainSampler.Mapping;
 
-namespace AlgernonsTerrainSampler;
+namespace AlgernonsTerrainSampler.Supported.Rivers;
 
-/// <summary>What a river does to one column. The default is none.</summary>
-public readonly record struct RiverColumn(LandformVariant? Landform, float Valley, bool Carved, int Bed, float Roof, float SeaFloorKept)
+internal sealed class RiversModule : TerrainModule
 {
-    /// <summary>Blocks to the nearest river, as the mod notes it for the rest of world generation; null when none is near.</summary>
-    public ushort? Distance { get; init; }
+    public override string Name => "Rivers";
 
-    /// <summary>Whether <paramref name="posY"/> is in the river's channel, where no ground is left.</summary>
-    public bool IsChannel(int posY) => this.Carved && posY > this.Bed && posY < this.Roof;
+    public override WorldTerrain? Open(ModuleWorld world)
+        => world.FindSystem("Rivers.RiversMod") is { } mod ? RiverTerrain.OfRivers(world.Api, mod.GetType().Assembly) : null;
+}
+
+internal sealed class RiverGenModule : TerrainModule
+{
+    public override string Name => "RiverGen";
+
+    // Rivers took its place, and is the one that counts where both are there.
+    public override double Order => 0.6;
+
+    public override WorldTerrain? Open(ModuleWorld world)
+        => world.FindSystem("RiverGen.RiverGenMod") is { } mod ? RiverTerrain.OfRiverGen(world.Api, mod.GetType().Assembly, world.Landforms) : null;
 }
 
 /// <summary>
@@ -46,7 +56,7 @@ public readonly record struct RiverColumn(LandformVariant? Landform, float Valle
 /// changed is the same here, and never written where the mod keeps them.
 /// </para>
 /// </remarks>
-public abstract class RiverTerrain
+internal abstract class RiverTerrain : WorldTerrain, ICutsRivers
 {
     private const int RegionsKept = 32;
     private const BindingFlags Any = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static;
@@ -75,7 +85,7 @@ public abstract class RiverTerrain
     }
 
     /// <summary>The mod and its settings, for the tile cache's identity.</summary>
-    public string Fingerprint { get; }
+    public override string Fingerprint { get; }
 
     /// <summary>
     /// The seed its <c>GenTerra</c> makes the land from. Both use the world's <c>Seed</c>, which since game 1.23 is not the
@@ -95,40 +105,19 @@ public abstract class RiverTerrain
 
     private protected double ValleyWidth { get; }
 
-    /// <summary>For this world, or null without either mod, or when another mod has taken the terrain over from Rivers.</summary>
-    public static RiverTerrain? TryCreate(ICoreServerAPI api, LandformsWorldProperty landforms)
-    {
-        foreach ((string system, Func<Assembly, RiverTerrain?> make) in new (string, Func<Assembly, RiverTerrain?>)[]
-                 {
-                     ("Rivers.RiversMod", assembly => Rivers.Create(api, assembly)),
-                     ("RiverGen.RiverGenMod", assembly => RiverGen.Create(api, assembly, landforms)),
-                 })
-        {
-            ModSystem? mod = api.ModLoader.GetModSystem(system);
-            if (mod == null)
-                continue;
+    /// <summary>The rivers of the Rivers mod, or null when another mod has taken the terrain over from it.</summary>
+    public static RiverTerrain? OfRivers(ICoreServerAPI api, Assembly mod) => Rivers.Create(api, mod);
 
-            try
-            {
-                return make(mod.GetType().Assembly);
-            }
-            catch (Exception ex)
-            {
-                api.Logger.Warning("AlgernonsTerrainSampler: this version of {0} is not one the sampler knows, so heights near rivers will not match the world's: {1}", system, ex);
-                return null;
-            }
-        }
-
-        return null;
-    }
+    /// <summary>The rivers of the RiverGen mod.</summary>
+    public static RiverTerrain OfRiverGen(ICoreServerAPI api, Assembly mod, LandformsWorldProperty landforms) => RiverGen.Create(api, mod, landforms);
 
     /// <summary>The rivers that reach one chunk.</summary>
-    public sealed class Chunk
+    private sealed class Chunk : IRiversOfChunk
     {
         private readonly RiverTerrain rivers;
         private readonly Func<int, int, (double Distance, double Bank)>? nearest;
 
-        internal Chunk(RiverTerrain rivers, Func<int, int, (double Distance, double Bank)>? nearest)
+        public Chunk(RiverTerrain rivers, Func<int, int, (double Distance, double Bank)>? nearest)
         {
             this.rivers = rivers;
             this.nearest = nearest;
@@ -170,7 +159,7 @@ public abstract class RiverTerrain
     }
 
     /// <summary>The rivers near a chunk. Safe from any thread.</summary>
-    public Chunk ForChunk(int chunkX, int chunkZ)
+    public IRiversOfChunk ForChunk(int chunkX, int chunkZ)
     {
         int size = this.ChunksInRegion;
         (int x, int z) = (chunkX / size, chunkZ / size);
@@ -182,8 +171,8 @@ public abstract class RiverTerrain
     private protected abstract double NoiseExpansion { get; }
 
     /// <summary>The height a column has once what is done to the land near rivers after it is made is done.</summary>
-    public int Shore(RiverColumn river, int x, int z, int height)
-        => this.extended != null && river.Distance is { } distance ? this.extended.Shore(distance, x, z, height) : height;
+    public int Shore(in RiverColumn river, int worldX, int worldZ, int height)
+        => this.extended != null && river.Distance is { } distance ? this.extended.Shore(distance, worldX, worldZ, height) : height;
 
     // How far up a valley's side a column is, from how far from the river it is; both 0 to 1.
     private double Falloff(double distance) => this.extended?.Falloff(distance) ?? distance;
@@ -454,7 +443,7 @@ public abstract class RiverTerrain
             GenMaps maps = new()
             {
                 noiseSizeOcean = api.WorldManager.RegionSize / TerraGenConfig.oceanMapScale,
-                oceanGen = GenMapsSubstitutions.SamplerGenMaps.MakeOceanLayer(api, game),
+                oceanGen = GenMapsSubstitutions.SamplerGenMaps.MakeOceanLayer(api, game, api.ModLoader.GetModSystem<TerrainModules>().Running),
             };
             return (ICoreServerAPI)new StandInApi
             {

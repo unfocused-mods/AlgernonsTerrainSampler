@@ -6,7 +6,7 @@ using System.Threading;
 using Vintagestory.API.Common;
 using Vintagestory.API.Server;
 
-namespace AlgernonsTerrainSampler;
+namespace AlgernonsTerrainSampler.Supported.Rivers;
 
 /// <summary>
 /// What Rivers Extended does to the land Rivers makes, asked of its own code: valleys with a rounder side, a lower roof

@@ -5,7 +5,7 @@ using System.Linq.Expressions;
 using System.Reflection;
 using Vintagestory.ServerMods;
 
-namespace AlgernonsTerrainSampler;
+namespace AlgernonsTerrainSampler.Supported.Watersheds;
 
 /// <summary>
 /// Watersheds' methods for one column, as calls made ready once: through reflection every column made its coordinate, its

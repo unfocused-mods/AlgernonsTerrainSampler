@@ -3,22 +3,36 @@ using System;
 using System.Linq;
 using System.Reflection;
 using System.Threading;
+using AlgernonsTerrainSampler.Modules;
 using Vintagestory.API.Datastructures;
 using Vintagestory.API.Server;
 using ModSystem = Vintagestory.API.Common.ModSystem;
 
-namespace AlgernonsTerrainSampler;
+namespace AlgernonsTerrainSampler.Supported.AlpineStory;
+
+internal sealed class AlpineStoryModule : TerrainModule
+{
+    public override string Name => "Alpine Story";
+
+    public override WorldTerrain? Open(ModuleWorld world)
+    {
+        ModSystem? mod = world.Api.ModLoader.Systems.FirstOrDefault(system => system.GetType().Name == "AlpineStoryModSystem");
+        if (mod == null)
+            return null;
+
+        AlpineTerrain terrain = new(world.Api, mod);
+        _ = terrain.Height(world.MapSizeX / 2, world.MapSizeZ / 2);
+        return terrain;
+    }
+}
 
 /// <summary>
 /// The mountains of the Alpine Story mod, which takes vanilla's <c>GenTerra</c> out and builds the land from pictures of the
 /// Alps, turned and scaled around a grid of points. The sampler asks the mod's own classes for a column's height; they
 /// read nothing that changes.
 /// </summary>
-public sealed class AlpineTerrain : IDisposable
+internal sealed class AlpineTerrain : WorldTerrain, IBuildsLand, IPaintsMaps, INamesRock
 {
-    /// <summary>The rock its land is made of. Its strata start five blocks down.</summary>
-    public const string Rock = "game:rock-granite";
-
     // Chunks between two mountains, as the mod's own generator has it.
     private const int ChunksApart = 15;
     private const BindingFlags Any = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
@@ -36,7 +50,7 @@ public sealed class AlpineTerrain : IDisposable
     private readonly int chunksInRegion;
     private readonly ThreadLocal<(int X, int Z, object Manager, object Elements)?> chunk = new();
 
-    private AlpineTerrain(ICoreServerAPI api, ModSystem mod)
+    public AlpineTerrain(ICoreServerAPI api, ModSystem mod)
     {
         object generator = Field(mod, "alpineMapGenerator");
         Type manager = Need(mod.GetType().Assembly.GetType("MapElementManager"), "MapElementManager");
@@ -66,28 +80,13 @@ public sealed class AlpineTerrain : IDisposable
         this.Fingerprint = mod.GetType().Assembly.GetName().Name + mod.Mod.Info.Version;
     }
 
-    /// <summary>The mod, for the tile cache's identity.</summary>
-    public string Fingerprint { get; }
+    public override string Fingerprint { get; }
 
-    /// <summary>For this world, or null without the mod.</summary>
-    public static AlpineTerrain? TryCreate(ICoreServerAPI api)
-    {
-        ModSystem? mod = api.ModLoader.Systems.FirstOrDefault(system => system.GetType().Name == "AlpineStoryModSystem");
-        if (mod == null)
-            return null;
+    /// <summary>It takes the game's own step over a dry sea floor out with the rest.</summary>
+    public bool GameRaisesSeaFloor => false;
 
-        try
-        {
-            AlpineTerrain terrain = new(api, mod);
-            _ = terrain.Height(api.WorldManager.MapSizeX / 2, api.WorldManager.MapSizeZ / 2);
-            return terrain;
-        }
-        catch (Exception ex)
-        {
-            api.Logger.Warning("AlgernonsTerrainSampler: this version of Alpine Story is not one the sampler knows: {0}", ex);
-            return null;
-        }
-    }
+    /// <summary>The rock its land is made of. Its strata start five blocks down.</summary>
+    public string? TopRock(int worldX, int worldZ, int height) => "game:rock-granite";
 
     /// <summary>The height of the ground at a column.</summary>
     public int Height(int worldX, int worldZ)
@@ -117,20 +116,26 @@ public sealed class AlpineTerrain : IDisposable
         return level + (raised ? 1 : 0) - 1;
     }
 
-    /// <summary>The climate it gives a map region, over the game's.</summary>
-    public void Climate(IntDataMap2D map, int regionX, int regionZ)
-        => this.Over(map, regionX, regionZ, 1f, (_, height) => (Math.Clamp(this.temperatureAt(height), 0, 255) << 16) + (this.rainAt(height) << 8));
-
     /// <summary>
-    /// The woods it leaves a map region. It thins the game's by a step with every chunk column it makes, down to a fifth of
-    /// what the height can have, so this is where it starts from.
+    /// The climate and the shrubs it gives a map region over the game's, and the woods it leaves it. It thins the game's
+    /// woods by a step with every chunk column it makes, down to a fifth of what the height can have, so that is where
+    /// they start from here.
     /// </summary>
-    public void Forest(IntDataMap2D map, int regionX, int regionZ)
-        => this.Over(map, regionX, regionZ, 1f, (now, height) => (int)Math.Clamp(now, this.forestAt(height) * 0.2, this.forestAt(height)));
-
-    /// <summary>The shrubs it gives a map region.</summary>
-    public void Shrubs(IntDataMap2D map, int regionX, int regionZ)
-        => this.Over(map, regionX, regionZ, 0.5f, (_, height) => this.shrubsAt(height));
+    public void Paint(RegionMapKind kind, IntDataMap2D map, int regionX, int regionZ)
+    {
+        switch (kind)
+        {
+            case RegionMapKind.Climate:
+                this.Over(map, regionX, regionZ, 1f, (_, height) => (Math.Clamp(this.temperatureAt(height), 0, 255) << 16) + (this.rainAt(height) << 8));
+                break;
+            case RegionMapKind.Forest:
+                this.Over(map, regionX, regionZ, 1f, (now, height) => (int)Math.Clamp(now, this.forestAt(height) * 0.2, this.forestAt(height)));
+                break;
+            case RegionMapKind.Shrubs:
+                this.Over(map, regionX, regionZ, 0.5f, (_, height) => this.shrubsAt(height));
+                break;
+        }
+    }
 
     private void Over(IntDataMap2D map, int regionX, int regionZ, float ratio, Func<int, int, int> write)
     {
@@ -141,11 +146,15 @@ public sealed class AlpineTerrain : IDisposable
             map.Data[i] = write(map.Data[i], heights.Data[i]);
     }
 
-    public void Dispose() => this.chunk.Dispose();
+    public override void Dispose()
+    {
+        this.chunk.Dispose();
+        base.Dispose();
+    }
 
     private static object Field(object of, string name) => Need(of.GetType().GetField(name, Any)?.GetValue(of), name);
 
     private static T Need<T>(T? value, string name)
         where T : class
-        => value ?? throw new MissingMemberException("Alpine Story", name);
+        => ModuleWorld.Need(value, name);
 }

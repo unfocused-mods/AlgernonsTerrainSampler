@@ -4,10 +4,43 @@ using System.Linq;
 using System.Linq.Expressions;
 using System.Reflection;
 using System.Threading;
+using AlgernonsTerrainSampler.Modules;
 using Vintagestory.API.Server;
 using ModSystem = Vintagestory.API.Common.ModSystem;
 
-namespace AlgernonsTerrainSampler;
+namespace AlgernonsTerrainSampler.Supported.Earth;
+
+internal sealed class EarthModule : TerrainModule
+{
+    private const BindingFlags Any = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static;
+
+    public override string Name => "Earth";
+
+    public override WorldTerrain? Open(ModuleWorld world)
+    {
+        if (world.FindSystem("EarthMap.EarthMapSystem") is not { } core)
+            return null;
+
+        // It only builds worlds made as its own, though it stands in GenTerra's place in every world.
+        object? settings = Value(core, "Params");
+        if (settings == null || Value(settings, "Enabled") is not true)
+            return new Idle("earth " + core.Mod.Info.Version);
+
+        EarthTerrain terrain = new(world.Api, core, ModuleWorld.Need(core.GetType().GetProperty("Model", Any)?.GetValue(core), "Model"));
+        _ = terrain.Height(world.MapSizeX / 2, world.MapSizeZ / 2);
+        return terrain;
+
+        static object? Value(object of, string name) => of.GetType().GetProperty(name, Any)?.GetValue(of) ?? of.GetType().GetField(name, Any)?.GetValue(of);
+    }
+
+    /// <summary>The mod in a world that is not one of its own, which it leaves to the game.</summary>
+    private sealed class Idle(string fingerprint) : WorldTerrain
+    {
+        public override string Fingerprint => fingerprint;
+
+        public override bool KnowsTheLand => true;
+    }
+}
 
 /// <summary>
 /// The land of the Earth mod, which builds a world from maps of the real one in vanilla <c>GenTerra</c>'s place. The
@@ -18,10 +51,10 @@ namespace AlgernonsTerrainSampler;
 /// for with its chunk. The mod can fetch finer heights for the land it generates. The sampler never has it fetch
 /// any: until they are there it gets the coarser ones the mod has itself.
 /// </remarks>
-public sealed class EarthTerrain : IDisposable
+internal sealed class EarthTerrain : WorldTerrain, IBuildsLand
 {
     private const int Size = Mapping.CHUNK_SIZE;
-    private const int Settled = int.MinValue;
+    private const int ByWater = int.MinValue;
     private const BindingFlags Any = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static;
 
     private readonly int highest;
@@ -29,7 +62,7 @@ public sealed class EarthTerrain : IDisposable
     private readonly Action<int, int, int[]> chunk;
     private readonly ThreadLocal<(int X, int Z, int[] Tops)> last = new(() => (int.MinValue, 0, new int[Size * Size]));
 
-    private EarthTerrain(ICoreServerAPI api, ModSystem core, object model)
+    public EarthTerrain(ICoreServerAPI api, ModSystem core, object model)
     {
         Assembly mod = core.GetType().Assembly;
         this.highest = api.WorldManager.MapSizeY - 2;
@@ -46,7 +79,7 @@ public sealed class EarthTerrain : IDisposable
             Expression.Block(
                 [column],
                 Expression.Assign(column, Expression.Call(near, land, Expression.Convert(x, typeof(double)), Expression.Convert(z, typeof(double)))),
-                Expression.Condition(byWater, Expression.Constant(Settled), Expression.Field(column, "Top"))),
+                Expression.Condition(byWater, Expression.Constant(ByWater), Expression.Field(column, "Top"))),
             x, z).Compile();
 
         Type settler = Need(mod.GetType("EarthMap.ChunkSettler"), "ChunkSettler");
@@ -81,36 +114,16 @@ public sealed class EarthTerrain : IDisposable
     }
 
     /// <summary>The mod and how many squares of finer heights it has, for the tile cache's identity.</summary>
-    public string Fingerprint { get; }
+    public override string Fingerprint { get; }
 
-    /// <summary>For this world, or null when it is not one of Earth's.</summary>
-    public static EarthTerrain? TryCreate(ICoreServerAPI api)
-    {
-        ModSystem? core = Core(api);
-        if (core == null || !IsOn(core))
-            return null;
-
-        try
-        {
-            EarthTerrain terrain = new(api, core, Need(core.GetType().GetProperty("Model", Any)?.GetValue(core), "Model"));
-            _ = terrain.Height(api.WorldManager.MapSizeX / 2, api.WorldManager.MapSizeZ / 2);
-            return terrain;
-        }
-        catch (Exception ex)
-        {
-            api.Logger.Warning("AlgernonsTerrainSampler: this version of Earth is not one the sampler knows: {0}", ex);
-            return null;
-        }
-    }
-
-    /// <summary>Whether the mod is there and leaves this world's land to the game: it only builds worlds made as its own.</summary>
-    public static bool IsIdle(ICoreServerAPI api) => Core(api) is { } core && !IsOn(core);
+    /// <summary>Its heights are the ones the world ends up with.</summary>
+    public bool GameRaisesSeaFloor => false;
 
     /// <summary>The height of the ground at a column.</summary>
     public int Height(int worldX, int worldZ)
     {
         int top = this.single(worldX, worldZ);
-        if (top == Settled)
+        if (top == ByWater)
         {
             (int chunkX, int chunkZ) = (worldX / Size, worldZ / Size);
             (int X, int Z, int[] Tops) at = this.last.Value;
@@ -128,15 +141,10 @@ public sealed class EarthTerrain : IDisposable
         return Math.Clamp(top, 1, this.highest);
     }
 
-    public void Dispose() => this.last.Dispose();
-
-    private static ModSystem? Core(ICoreServerAPI api)
-        => api.ModLoader.Systems.FirstOrDefault(system => system.GetType().FullName == "EarthMap.EarthMapSystem");
-
-    private static bool IsOn(ModSystem core)
+    public override void Dispose()
     {
-        object? settings = core.GetType().GetProperty("Params", Any)?.GetValue(core) ?? core.GetType().GetField("Params", Any)?.GetValue(core);
-        return settings != null && (settings.GetType().GetProperty("Enabled", Any)?.GetValue(settings) ?? settings.GetType().GetField("Enabled", Any)?.GetValue(settings)) is true;
+        this.last.Dispose();
+        base.Dispose();
     }
 
     // Tiles made before a square of finer heights came would stay coarse, so they are not used again after a restart with more.
@@ -150,5 +158,5 @@ public sealed class EarthTerrain : IDisposable
 
     private static T Need<T>(T? value, string name)
         where T : class
-        => value ?? throw new MissingMemberException("Earth", name);
+        => ModuleWorld.Need(value, name);
 }

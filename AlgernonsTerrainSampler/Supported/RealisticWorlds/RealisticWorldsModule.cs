@@ -2,18 +2,32 @@
 using System;
 using System.Linq;
 using System.Reflection;
+using AlgernonsTerrainSampler.Modules;
 using Vintagestory.API.Datastructures;
 using Vintagestory.API.Server;
 using Vintagestory.ServerMods;
 
-namespace AlgernonsTerrainSampler;
+namespace AlgernonsTerrainSampler.Supported.RealisticWorlds;
+
+internal sealed class RealisticWorldsModule : TerrainModule
+{
+    public override string Name => "I Want Realistic Worlds";
+
+    public override WorldTerrain? Open(ModuleWorld world)
+        => world.FindSystem("IWantRealisticWorlds.Core.MapGenerators")?.GetType() is { } maps
+            ? new RealisticWorldsTerrain(
+                world,
+                maps.Assembly,
+                ModuleWorld.Need(maps.GetProperty("Pipeline", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static)?.GetValue(null), "Pipeline"))
+            : null;
+}
 
 /// <summary>
 /// The land of I Want Realistic Worlds. It works out plates, coasts and winds for the whole world before anything is
 /// generated, paints them over each map region's maps, and builds its columns over vanilla's from two of those. Here its own
 /// painters are run on the sampler's maps and its own functions on them; what it works out does not change afterwards.
 /// </summary>
-internal sealed class RealisticWorldsTerrain
+internal sealed class RealisticWorldsTerrain : WorldTerrain, IBuildsLand, IPaintsMaps
 {
     private const int Size = Mapping.CHUNK_SIZE;
     private const BindingFlags Any = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static;
@@ -34,9 +48,14 @@ internal sealed class RealisticWorldsTerrain
     private readonly Func<double, double> round;
     private readonly double depthPerValue;
     private readonly int worldHeight;
+    private readonly ModuleWorld world;
+    private readonly int regionSize;
 
-    private RealisticWorldsTerrain(ICoreServerAPI api, Assembly mod, object plan)
+    public RealisticWorldsTerrain(ModuleWorld world, Assembly mod, object plan)
     {
+        ICoreServerAPI api = world.Api;
+        this.world = world;
+        this.regionSize = world.RegionSize;
         Type maps = Need(mod.GetType("IWantRealisticWorlds.Core.MapGenerators"), "MapGenerators");
         this.ocean = Paints("PaintOcean");
         this.upheaval = Paints("PaintUpheaval");
@@ -56,38 +75,26 @@ internal sealed class RealisticWorldsTerrain
         Painter Paints(string name) => Need(maps.GetMethod(name, Any), name).CreateDelegate<Painter>(plan);
     }
 
-    /// <summary>The mod, for the tile cache's identity.</summary>
-    public string Fingerprint { get; }
+    public override string Fingerprint { get; }
 
-    /// <summary>For this world, or null without the mod. Only once the mod's own start is done.</summary>
-    public static RealisticWorldsTerrain? TryCreate(ICoreServerAPI api)
+    public void Paint(RegionMapKind kind, IntDataMap2D map, int regionX, int regionZ)
     {
-        Type? maps = api.ModLoader.Systems.Select(system => system.GetType()).FirstOrDefault(type => type.FullName == "IWantRealisticWorlds.Core.MapGenerators");
-        if (maps == null)
-            return null;
-
-        try
+        Painter? painter = kind switch
         {
-            return new RealisticWorldsTerrain(api, maps.Assembly, Need(maps.GetProperty("Pipeline", Any)?.GetValue(null), "Pipeline"));
-        }
-        catch (Exception ex)
-        {
-            api.Logger.Warning("AlgernonsTerrainSampler: this version of I Want Realistic Worlds is not one the sampler knows: {0}", ex);
-            return null;
-        }
+            RegionMapKind.Ocean => this.ocean,
+            RegionMapKind.Upheaval => this.upheaval,
+            RegionMapKind.Climate => this.climate,
+            RegionMapKind.Provinces => this.provinces,
+            _ => null,
+        };
+        painter?.Invoke(map.Data, map.Size, map.TopLeftPadding, regionX, regionZ);
     }
 
-    public void Ocean(IntDataMap2D map, int regionX, int regionZ) => this.ocean(map.Data, map.Size, map.TopLeftPadding, regionX, regionZ);
-
-    public void Upheaval(IntDataMap2D map, int regionX, int regionZ) => this.upheaval(map.Data, map.Size, map.TopLeftPadding, regionX, regionZ);
-
-    public void Climate(IntDataMap2D map, int regionX, int regionZ) => this.climate(map.Data, map.Size, map.TopLeftPadding, regionX, regionZ);
-
-    public void Provinces(int[] map, int size, int padding, int regionX, int regionZ) => this.provinces(map, size, padding, regionX, regionZ);
-
     /// <summary>The height a column is built to, from its region's painted maps.</summary>
-    public int Height(IntDataMap2D upheaval, IntDataMap2D ocean, int worldX, int worldZ)
+    public int Height(int worldX, int worldZ)
     {
+        IntDataMap2D upheaval = this.world.Map(RegionMapKind.Upheaval, worldX / this.regionSize, worldZ / this.regionSize);
+        IntDataMap2D ocean = this.world.Map(RegionMapKind.Ocean, worldX / this.regionSize, worldZ / this.regionSize);
         int chunkX = worldX / Size, chunkZ = worldZ / Size;
         double x = worldX % Size / (double)Size, z = worldZ % Size / (double)Size;
         Span<double> values = stackalloc double[16];
@@ -105,5 +112,5 @@ internal sealed class RealisticWorldsTerrain
 
     private static T Need<T>(T? value, string name)
         where T : class
-        => value ?? throw new MissingMemberException("I Want Realistic Worlds", name);
+        => ModuleWorld.Need(value, name);
 }

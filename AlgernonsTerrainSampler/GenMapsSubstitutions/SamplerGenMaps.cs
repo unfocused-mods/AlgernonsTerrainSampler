@@ -2,7 +2,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Reflection;
+using AlgernonsTerrainSampler.Modules;
 using Vintagestory.API.Common;
 using Vintagestory.API.Config;
 using Vintagestory.API.Datastructures;
@@ -58,8 +58,6 @@ public sealed class SamplerGenMaps : ModSystem
         Landforms,
     }
 
-    private const string WatershedsGenMapsType = "Watersheds.WorldGen.GenMapsReplacement.WatershedsGenMaps";
-
     private static readonly Layer[] Layers = Enum.GetValues<Layer>();
 
     /// <summary>One world's generators, made whole and then put in place: nothing reads a set half made.</summary>
@@ -84,16 +82,18 @@ public sealed class SamplerGenMaps : ModSystem
 
         public bool[] FollowsGame { get; }
 
-        /// <summary>Terra Prety's uplift, which its regions have for an upheaval map; null without it.</summary>
+        /// <summary>What regions have for an upheaval map where a mod puts something else in its place; null without one.</summary>
         public MapLayerBase? Uplift { get; }
     }
 
     private ICoreServerAPI? api;
     private volatile GeneratorSet current = GeneratorSet.None;
 
+    private ForcedPlaces? forced;
+    private RunningModules running = RunningModules.None;
+
     // The climate and landform layers share one climate noise, the sampler's copies theirs and the game's theirs, so each
     // pair shares a lock.
-    private ForcedPlaces? forced;
 
     private readonly object ownClimateNoiseLock = new();
     private readonly object gameClimateNoiseLock = new();
@@ -101,10 +101,13 @@ public sealed class SamplerGenMaps : ModSystem
     public MapLayerBase? ClimateGen => this.current.Chosen[(int)Layer.Climate];
 
     /// <summary>
-    /// The generator of the upheaval maps regions really have: with Terra Prety the uplift of its landform layer, which it
-    /// puts in their place, whatever the game's own upheaval generator is.
+    /// The generator of the upheaval maps regions really have: a mod's own (<see cref="IChangesGenTerra.UpheavalFrom"/>) where
+    /// it puts them in their place, whatever the game's upheaval generator is.
     /// </summary>
     public MapLayerBase? UpheavalGen => this.current.Uplift ?? this.current.Chosen[(int)Layer.Upheaval];
+
+    /// <summary>Whether the upheaval maps are a mod's (<see cref="IChangesGenTerra.UpheavalFrom"/>).</summary>
+    internal bool UpheavalIsModded => this.current.Uplift != null;
 
     /// <summary>The upheaval map's padding, as the region has it.</summary>
     public int UpheavalPadding => this.current.Uplift != null ? TerraGenConfig.landformMapPadding : 3;
@@ -126,34 +129,31 @@ public sealed class SamplerGenMaps : ModSystem
     /// <summary>A region's landform map as the world has it, places forced to a landform included.</summary>
     internal IntDataMap2D LandformMap(RegionMapCoordinate region, int regionSize) => Mapping.ThreadSafeRegionCache.GetRegionMap(
         region, regionSize, TerraGenConfig.landformMapPadding, TerraGenConfig.landformMapScale, this.LandformsGen, "landform", this.LandformsLock,
-        map => this.forced?.Landform(map, region.X, region.Z, regionSize));
+        map =>
+        {
+            this.forced?.Landform(map, region.X, region.Z, regionSize);
+            this.running.Paint(RegionMapKind.Landform, map, region.X, region.Z);
+        });
 
     internal IntDataMap2D UpheavalMap(RegionMapCoordinate region, int regionSize) => Mapping.ThreadSafeRegionCache.GetRegionMap(
         region, regionSize, this.UpheavalPadding, this.UpheavalScale, this.UpheavalGen, "upheaval", this.UpheavalLock,
         map =>
         {
             this.forced?.Upheaval(map, region.X, region.Z, regionSize);
-            this.Realistic?.Upheaval(map, region.X, region.Z);
+            this.running.Paint(RegionMapKind.Upheaval, map, region.X, region.Z);
         });
 
     internal IntDataMap2D OceanMap(RegionMapCoordinate region, int regionSize) => Mapping.ThreadSafeRegionCache.GetRegionMap(
         region, regionSize, 5, TerraGenConfig.oceanMapScale, this.OceanGen, "ocean", null,
-        map => this.Realistic?.Ocean(map, region.X, region.Z));
+        map => this.running.Paint(RegionMapKind.Ocean, map, region.X, region.Z));
 
     internal IntDataMap2D ClimateMap(RegionMapCoordinate region, int regionSize) => Mapping.ThreadSafeRegionCache.GetRegionMap(
         region, regionSize, 2, TerraGenConfig.climateMapScale, this.ClimateGen, "climate", this.ClimateLock,
         map =>
         {
             this.forced?.Climate(map, region.X, region.Z, regionSize);
-            this.Alpine?.Climate(map, region.X, region.Z);
-            this.Realistic?.Climate(map, region.X, region.Z);
+            this.running.Paint(RegionMapKind.Climate, map, region.X, region.Z);
         });
-
-    /// <summary>The Alpine Story mod's land, whose climate is over the game's; null without it.</summary>
-    internal AlpineTerrain? Alpine { get; set; }
-
-    /// <summary>I Want Realistic Worlds, which paints its maps over the game's; null without it.</summary>
-    internal RealisticWorldsTerrain? Realistic { get; private set; }
 
     internal IntDataMap2D UnforcedClimateMap(RegionMapCoordinate region, int regionSize) => Mapping.ThreadSafeRegionCache.GetRegionMap(
         region, regionSize, 2, TerraGenConfig.climateMapScale, this.ClimateGen, "climate before forcing", this.ClimateLock);
@@ -182,7 +182,7 @@ public sealed class SamplerGenMaps : ModSystem
         string[] followed = [.. Layers.Where(layer => set.FollowsGame[(int)layer]).Select(Name)];
         return followed.Length == 0
             ? "Every map generator is the sampler's own copy of vanilla's."
-            : $"Following the game's {string.Join(", ", followed)} generator{(followed.Length > 1 ? "s" : "")}, which a mod has changed{(this.WatershedsGenMaps == null ? " (not thread safe)" : "")}; the rest are the sampler's own copies.";
+            : $"Following the game's {string.Join(", ", followed)} generator{(followed.Length > 1 ? "s" : "")}, which a mod has changed{(this.running.Maps == null ? " (not thread safe)" : "")}; the rest are the sampler's own copies.";
     }
 
     /// <summary>
@@ -210,8 +210,10 @@ public sealed class SamplerGenMaps : ModSystem
     {
         ICoreServerAPI api = this.api!;
 
-        // Watersheds' generators have just been made, or made again (/wgen regen): its systems start before this one.
-        _ = WatershedsThreads.SeparateClimateNoise(this.WatershedsGenMaps);
+        // What mods do to the land comes first: both the noises and which generators are followed go by it.
+        RunningModules before = api.ModLoader.GetModSystem<TerrainModules>().Open();
+        this.running = api.ModLoader.GetModSystem<TerrainModules>().Running;
+        api.ModLoader.GetModSystem<TerrainSamplerGenTerra>().Shape(this.running);
 
         GeneratorSet set;
         try
@@ -221,7 +223,6 @@ public sealed class SamplerGenMaps : ModSystem
             MapLayerBase?[] own = this.MakeCopies(api, gameMaps);
             set = this.Choose(api, gameMaps, own, log: false);
             this.forced = ForcedPlaces.TryCreate(gameMaps, api.Logger);
-            this.Realistic = RealisticWorldsTerrain.TryCreate(api);
         }
         catch (Exception ex)
         {
@@ -232,12 +233,13 @@ public sealed class SamplerGenMaps : ModSystem
 
         this.current = set;
         Terrain.TerrainGenerationLib.Outdate();
+        TerrainModules.DisposeOf(before);
 
         RockStrataSampler? rocks;
         string reason;
         try
         {
-            rocks = RockStrataSampler.TryCreate(api, this.Realistic, out reason);
+            rocks = RockStrataSampler.TryCreate(api, this.running, out reason);
         }
         catch (Exception ex)
         {
@@ -263,11 +265,11 @@ public sealed class SamplerGenMaps : ModSystem
         if (api == null || set.GameMaps == null)
             return;
 
-        if (set.Own[(int)Layer.Ocean] == null && RequiredLand(api, set.GameMaps) != null)
+        if (set.Own[(int)Layer.Ocean] == null && RequiredLand(set.GameMaps, this.running) != null)
         {
             try
             {
-                set.Own[(int)Layer.Ocean] = MakeOceanLayer(api, set.GameMaps);
+                set.Own[(int)Layer.Ocean] = MakeOceanLayer(api, set.GameMaps, this.running);
             }
             catch (Exception ex)
             {
@@ -307,9 +309,9 @@ public sealed class SamplerGenMaps : ModSystem
         // GenMaps.upheavelCommonness is the world configuration's, read by GenMaps.initWorldGen just before.
         Make(Layer.Upheaval, () => GenMaps.GetGeoUpheavelMapGen(seed + 873, TerraGenConfig.geoUpheavelMapScale));
 
-        // Where Watersheds makes the maps its list may not be filled yet; Settle tries again once every generator has started.
-        if (RequiredLand(api, gameMaps) != null || api.ModLoader.GetModSystem(WatershedsGenMapsType) == null)
-            Make(Layer.Ocean, () => MakeOceanLayer(api, gameMaps));
+        // Where a mod makes the maps its list may not be filled yet; Settle tries again once every generator has started.
+        if (RequiredLand(gameMaps, this.running) != null || this.running.Maps == null)
+            Make(Layer.Ocean, () => MakeOceanLayer(api, gameMaps, this.running));
         Make(Layer.Forest, () => GenMaps.GetForestMapGen(seed + 2, TerraGenConfig.forestMapScale));
         Make(Layer.Shrub, () => GenMaps.GetForestMapGen(seed + 109, TerraGenConfig.shrubMapScale));
 
@@ -326,26 +328,15 @@ public sealed class SamplerGenMaps : ModSystem
     /// <summary>
     /// The world's own list of places forced to be land, or null when nothing is in it: every world has land at its spawn.
     /// GenMaps and story structures fill it as the world generator starts, and the ocean layer reads it as it generates.
-    /// Where Watersheds makes the maps in vanilla's place, vanilla's list stays empty and Watersheds has one of its own.
+    /// Where a mod makes the maps in vanilla's place, vanilla's list may stay empty and the mod have one of its own.
     /// </summary>
-    private static List<XZ>? RequiredLand(ICoreServerAPI api, GenMaps gameMaps)
-    {
-        if (gameMaps.requireLandAt.Count > 0)
-            return gameMaps.requireLandAt;
-
-        ModSystem? watersheds = api.ModLoader.GetModSystem(WatershedsGenMapsType);
-        return watersheds?.GetType().GetField("requireLandAt", BindingFlags.Public | BindingFlags.Instance)?.GetValue(watersheds) is List<XZ> { Count: > 0 } theirs
-            ? theirs
-            : null;
-    }
-
-    /// <summary>Watersheds' own map generators, which make the world in place of vanilla's; null without it.</summary>
-    internal ModSystem? WatershedsGenMaps => this.api?.ModLoader.GetModSystem(WatershedsGenMapsType);
+    private static List<XZ>? RequiredLand(GenMaps gameMaps, RunningModules running)
+        => gameMaps.requireLandAt.Count > 0 ? gameMaps.requireLandAt : running.Maps?.RequiredLand;
 
     /// <summary>A copy of the game's ocean generator, reading the world's own list of places forced to be land.</summary>
-    internal static MapLayerBase MakeOceanLayer(ICoreServerAPI api, GenMaps gameMaps)
+    internal static MapLayerBase MakeOceanLayer(ICoreServerAPI api, GenMaps gameMaps, RunningModules running)
     {
-        List<XZ> requireLandAt = RequiredLand(api, gameMaps) ?? throw new InvalidOperationException("the world generator forced no land at spawn");
+        List<XZ> requireLandAt = RequiredLand(gameMaps, running) ?? throw new InvalidOperationException("the world generator forced no land at spawn");
         ITreeAttribute config = api.WorldManager.SaveGame.WorldConfiguration;
         return GenMaps.GetOceanMapGen(
             WorldgenSeed.Of(api.WorldManager) + 1873,
@@ -375,8 +366,8 @@ public sealed class SamplerGenMaps : ModSystem
             {
                 api.Logger.Warning(
                     "AlgernonsTerrainSampler: the game's {0} map generator {1}, so the sampler follows it as the world does. "
-                    + (this.WatershedsGenMaps != null
-                        ? "It is the same instance Watersheds' world generation uses, and is used under the same lock."
+                    + (this.running.Maps != null
+                        ? $"It is the same instance {this.running.NameOf(this.running.Maps)}'s world generation uses, and is used under the same lock."
                         : "It is the same instance the game's world generation uses, so sampling from other threads is not safe while "
                             + "chunks are generated there."), Name(layer), why);
             }
@@ -385,7 +376,7 @@ public sealed class SamplerGenMaps : ModSystem
         foreach (Layer layer in Layers)
         {
             MapLayerBase? copy = own[(int)layer];
-            MapLayerBase? theirs = GameLayer(gameMaps, layer) ?? this.WatershedsLayer(api, layer);
+            MapLayerBase? theirs = GameLayer(gameMaps, layer) ?? this.running.Maps?.Generator(Kind(layer));
             chosen[(int)layer] = copy;
             if (theirs == null)
                 continue;
@@ -423,9 +414,7 @@ public sealed class SamplerGenMaps : ModSystem
                 Follow(layer, theirs, "generates other maps than vanilla's");
         }
 
-        MapLayerBase? uplift = TerraPretyCompatibility.TryCreate(api)?.UpliftLayer(chosen[(int)Layer.Landforms]);
-        if (uplift != null && log)
-            api.Logger.Notification("AlgernonsTerrainSampler: Terra Prety is installed; heights are worked out as it changes them.");
+        MapLayerBase? uplift = chosen[(int)Layer.Landforms] is { } landforms ? this.running.GenTerra?.UpheavalFrom(landforms) : null;
         return new GeneratorSet(gameMaps, own, chosen, followsGame, uplift);
     }
 
@@ -470,22 +459,15 @@ public sealed class SamplerGenMaps : ModSystem
         _ => maps.landformsGen,
     };
 
-    // Watersheds stops vanilla's GenMaps from starting and runs a class of its own in its place, with generators under the
-    // same names, so vanilla's are never made.
-    private MapLayerBase? WatershedsLayer(ICoreServerAPI api, Layer layer)
+    private static RegionMapKind Kind(Layer layer) => layer switch
     {
-        ModSystem? maps = api.ModLoader.GetModSystem(WatershedsGenMapsType);
-        string field = layer switch
-        {
-            Layer.Climate => "climateGen",
-            Layer.Upheaval => "upheavelGen",
-            Layer.Ocean => "oceanGen",
-            Layer.Forest => "forestGen",
-            Layer.Shrub => "bushGen",
-            _ => "landformsGen",
-        };
-        return maps?.GetType().GetField(field, BindingFlags.Public | BindingFlags.Instance)?.GetValue(maps) as MapLayerBase;
-    }
+        Layer.Climate => RegionMapKind.Climate,
+        Layer.Upheaval => RegionMapKind.Upheaval,
+        Layer.Ocean => RegionMapKind.Ocean,
+        Layer.Forest => RegionMapKind.Forest,
+        Layer.Shrub => RegionMapKind.Shrubs,
+        _ => RegionMapKind.Landform,
+    };
 
     /// <summary>The generators this world lacks, for the log; empty when there are all of them.</summary>
     public string Missing()
@@ -531,6 +513,7 @@ public sealed class SamplerGenMaps : ModSystem
     {
         this.current = GeneratorSet.None;
         this.forced = null;
+        this.running = RunningModules.None;
         this.Rocks = null;
         this.api = null;
         base.Dispose();

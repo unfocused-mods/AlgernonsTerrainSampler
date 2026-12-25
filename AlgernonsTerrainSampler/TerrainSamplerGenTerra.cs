@@ -7,6 +7,7 @@ using Vintagestory.API.MathTools;
 using Vintagestory.API.Server;
 using Vintagestory.ServerMods;
 using Vintagestory.ServerMods.NoObf;
+using AlgernonsTerrainSampler.Modules;
 using AlgernonsTerrainSampler.Terrain;
 using static AlgernonsTerrainSampler.Mapping;
 using static AlgernonsTerrainSampler.Terrain.TerrainGenerationLib;
@@ -37,14 +38,16 @@ public class TerrainSamplerGenTerra : ModStdWorldGen
     public int RegionMapSize { get; private set; }
     public int MapSizeY => this.api.WorldManager.MapSizeY;
 
-    /// <summary>The world height the terrain's scale is worked out for: the world's own, or less with Terra Prety.</summary>
-    public int TerrainScaleHeight => this.MapSizeY - (this.Rivers == null ? this.TerraPrety?.LoweredBy ?? 0 : 0);
+    internal IWorldManagerAPI WorldManager => this.api.WorldManager;
 
-    /// <summary>What Terra Prety changes in this world, or null without it.</summary>
-    public TerraPretyCompatibility TerraPrety { get; private set; }
+    /// <summary>What mods do to this world's land.</summary>
+    internal RunningModules Modules { get; private set; } = RunningModules.None;
 
-    /// <summary>The Rivers or RiverGen mod's rivers, or null without either. Its terrain takes the place of Terra Prety's.</summary>
-    public RiverTerrain Rivers { get; private set; }
+    /// <summary>The world height the terrain's scale is worked out for: the world's own, or less where a mod has it so.</summary>
+    public int TerrainScaleHeight => this.MapSizeY - (this.Modules.Rivers == null ? this.Modules.GenTerra?.LowersWorldBy ?? 0 : 0);
+
+    /// <summary>Whether the game raises dry sea floors in this world.</summary>
+    internal bool SeaFloorIsRaised => this.Modules.GenTerra?.LeavesSeaFloor != true;
 
     public int RegionSize => this.api.WorldManager.RegionSize;
     public int RegionChunkSize { get; private set; }
@@ -59,11 +62,6 @@ public class TerrainSamplerGenTerra : ModStdWorldGen
     public SimplexNoise ClimateDistortX { get; private set; }
     public SimplexNoise ClimateDistortZ { get; private set; }
 
-    /// <summary>The land of the Alpine Story mod, or null without it.</summary>
-    public AlpineTerrain Alpine { get; private set; }
-
-    /// <summary>The land of the Earth mod, or null in a world that is not one of its own.</summary>
-    public EarthTerrain Earth { get; private set; }
     public NormalizedSimplexNoise GeoUpheavalNoise { get; private set; }
     public LandformsWorldProperty Landforms;
 
@@ -111,15 +109,15 @@ public class TerrainSamplerGenTerra : ModStdWorldGen
 
         this.RegionMapSize = (int)Math.Ceiling((double)this.api.WorldManager.MapSizeX / this.api.WorldManager.RegionSize);
         this.RegionChunkSize = this.RegionSize / CHUNK_SIZE;
+    }
 
-        this.TerraPrety = TerraPretyCompatibility.TryCreate(this.api);
-        this.Rivers = RiverTerrain.TryCreate(this.api, this.Landforms);
-        this.Alpine?.Dispose();
-        this.Alpine = AlpineTerrain.TryCreate(this.api);
-        this.Earth?.Dispose();
-        this.Earth = EarthTerrain.TryCreate(this.api);
-        if (this.Maps != null)
-            this.Maps.Alpine = this.Alpine;
+    /// <summary>
+    /// Makes the noises of this world's land, which depend on what mods do to it. Called once those are known, as the
+    /// world's generators start and before the sampler's maps are ready, so before anything can be sampled.
+    /// </summary>
+    internal void Shape(RunningModules modules)
+    {
+        this.Modules = modules;
         GenBlockLayers blockLayers = this.api.ModLoader.GetModSystem<GenBlockLayers>();
         SimplexNoise BlockLayersNoise(int seedOffset) => new([14.0, 9.0, 6.0, 3.0], [0.01, 0.02, 0.04, 0.08], this.api.World.SeaLevel + 20980 + seedOffset);
         this.ClimateDistortX = blockLayers?.distort2dx ?? BlockLayersNoise(0);
@@ -127,7 +125,7 @@ public class TerrainSamplerGenTerra : ModStdWorldGen
         this.NoiseScale = Math.Max(1, this.TerrainScaleHeight / 256f);
         this.NumberOfOctaves = TerraGenConfig.GetTerrainOctaveCount(this.TerrainScaleHeight);
 
-        int seed = this.Rivers?.Seed ?? WorldgenSeed.Of(this.api.WorldManager);
+        int seed = modules.Rivers?.Seed ?? WorldgenSeed.Of(this.api.WorldManager);
 
         this.TerrainNoise = TerrainSamplerNormalizedSimplexFractalNoise.FromDefaultOctaves(
             this.NumberOfOctaves, 0.0005 * NewSimplexNoiseLayer.OldToNewFrequency / this.NoiseScale, 0.9, seed);
@@ -162,6 +160,9 @@ public class TerrainSamplerGenTerra : ModStdWorldGen
         base.Dispose();
     }
 
+    // Whether the upheaval maps are a mod's, whose values lift the land as they are.
+    private bool UpheavalIsPlain => this.Modules.Rivers == null && this.Modules.GenTerra != null && this.Maps?.UpheavalIsModded == true;
+
     public (VectorXZ terrainDistortion, float heightDistortion, float oceanDistortion) CreateDistortionEffectsForColumn(
         WorldMapCoordinate worldCoordinate,
         BlockInChunkMapCoordinate blockColumnInChunkCoordinate,
@@ -181,7 +182,7 @@ public class TerrainSamplerGenTerra : ModStdWorldGen
             geoDistortionThreshold,
             geoDistortionMultiplier * maxDistortionAmount);
 
-        float upheavalDistortion = this.TerraPrety != null && this.Rivers == null
+        float upheavalDistortion = this.UpheavalIsPlain
             ? CalcUpliftDistortion(upheavalMapCorners, blockColumnInChunkCoordinate, CHUNK_SIZE)
             : CalcUpheavalDistortion(
                 upheavalMapCorners,
@@ -259,50 +260,59 @@ public class TerrainSamplerGenTerra : ModStdWorldGen
         if (this.TerrainNoise == null)
             throw new InvalidOperationException("Terrain noise not initialized; only the standard world type can be sampled.");
 
-        if (this.Alpine != null)
-            return this.Alpine.Height(worldCoordinate.X, worldCoordinate.Z);
-        if (this.Earth != null)
-            return this.Earth.Height(worldCoordinate.X, worldCoordinate.Z);
-        if (this.Maps.Realistic != null)
-            return this.RealisticHeight(worldCoordinate);
+        if (this.BuiltHeight(worldCoordinate) is { } built)
+            return built;
 
-        SmallChunkMapCoordinate currentChunkCoordinate = worldCoordinate.ToChunk();
-        TerrainGenerationContext context = CreateTerrainGenerationContext(this, currentChunkCoordinate, includeClimate: true);
-
+        TerrainGenerationContext context = CreateTerrainGenerationContext(this, worldCoordinate.ToChunk(), includeClimate: true);
         BlockInChunkMapCoordinate blockColumnInChunkCoordinate = worldCoordinate.ToBlockInChunk();
+        int baseHeight = this.VanillaHeight(worldCoordinate, blockColumnInChunkCoordinate, context, out RiverColumn river);
 
-        RiverColumn river = context.Rivers?.At(worldCoordinate.X, worldCoordinate.Z) ?? default;
+        float rainfall = CalculateRainfallFromClimate(
+            blockColumnInChunkCoordinate, context, CHUNK_SIZE, baseHeight, worldCoordinate, this.ClimateDistortX, this.ClimateDistortZ);
+        if (rainfall >= 0f && this.SeaFloorIsRaised)
+            baseHeight = ApplySeaLevelRiseAdjustment(baseHeight, rainfall, TerraGenConfig.seaLevel, river.Landform == null ? 1f : river.SeaFloorKept);
+
+        return baseHeight;
+    }
+
+    // The height of vanilla's GenTerra, with what mods change in it and over it, before a dry sea floor is raised.
+    private int VanillaHeight(WorldMapCoordinate worldCoordinate, BlockInChunkMapCoordinate blockColumnInChunkCoordinate, TerrainGenerationContext context, out RiverColumn river)
+    {
+        river = context.Rivers?.At(worldCoordinate.X, worldCoordinate.Z) ?? default;
         (VectorXZ terrainDistortion, float heightDistortion, _) = this.CreateDistortionEffectsForColumn(
             worldCoordinate, blockColumnInChunkCoordinate, context.UpheavalMapCorners, context.OceanMapCorners, river);
 
         TerrainSamplerNormalizedSimplexFractalNoise.ColumnNoise columnNoise = this.CreateColumnNoise(
             blockColumnInChunkCoordinate, context.TerrainOctaves, worldCoordinate, terrainDistortion, river);
 
-        int baseHeight = CalculateColumnHeight(
+        int height = CalculateColumnHeight(
             blockColumnInChunkCoordinate, context, this.Landforms, columnNoise, heightDistortion, this.MapSizeY, river);
-        baseHeight = this.Rivers?.Shore(river, worldCoordinate.X, worldCoordinate.Z, baseHeight) ?? baseHeight;
+        height = this.Modules.Rivers?.Shore(river, worldCoordinate.X, worldCoordinate.Z, height) ?? height;
+        return this.Reshaped(worldCoordinate, height);
+    }
 
-        float rainfall = CalculateRainfallFromClimate(
-            blockColumnInChunkCoordinate, context, CHUNK_SIZE, baseHeight, worldCoordinate, this.ClimateDistortX, this.ClimateDistortZ);
-        if (rainfall >= 0f && this.TerraPrety == null)
-            baseHeight = ApplySeaLevelRiseAdjustment(baseHeight, rainfall, TerraGenConfig.seaLevel, river.Landform == null ? 1f : river.SeaFloorKept);
+    // The height the world ends up with where a mod builds the land in GenTerra's place; null where none does.
+    private int? BuiltHeight(WorldMapCoordinate at)
+    {
+        if (this.Modules.Land is not { } land)
+            return null;
 
-        return baseHeight;
+        int height = this.Reshaped(at, land.Height(at.X, at.Z));
+        return land.GameRaisesSeaFloor && this.SeaFloorIsRaised ? this.RaiseSeaFloor(at, height) : height;
+    }
+
+    private int Reshaped(WorldMapCoordinate at, int height)
+    {
+        foreach (IReshapesLand reshaper in this.Modules.Reshapers)
+            height = reshaper.Reshape(at.X, at.Z, height);
+        return height;
     }
 
     public TerrainColumnSample SampleColumn(WorldMapCoordinate worldCoordinate)
-        => this.SampleColumn(worldCoordinate, this.Alpine?.Height(worldCoordinate.X, worldCoordinate.Z) ?? this.Earth?.Height(worldCoordinate.X, worldCoordinate.Z)
-            ?? (this.Maps?.Realistic == null ? null : this.RealisticHeight(worldCoordinate)));
-
-    private int RealisticHeight(WorldMapCoordinate at)
-    {
-        RegionMapCoordinate region = new(at.X / this.RegionSize, at.Z / this.RegionSize);
-        int height = this.Maps.Realistic.Height(this.Maps.UpheavalMap(region, this.RegionSize), this.Maps.OceanMap(region, this.RegionSize), at.X, at.Z);
-        return this.RaiseSeaFloor(at, height);
-    }
+        => this.SampleColumn(worldCoordinate, this.BuiltHeight(worldCoordinate));
 
     public TerrainColumnSample SampleColumn(WorldMapCoordinate worldCoordinate, int? heightOverride)
-        => this.SampleColumn(worldCoordinate, heightOverride, raiseSeaFloor: !heightOverride.HasValue && this.TerraPrety == null);
+        => this.SampleColumn(worldCoordinate, heightOverride, raiseSeaFloor: !heightOverride.HasValue && this.SeaFloorIsRaised);
 
     /// <summary>
     /// The height a column ends with once GenBlockLayers has raised a dry sea floor, from the height the terrain was
@@ -339,16 +349,7 @@ public class TerrainSamplerGenTerra : ModStdWorldGen
         }
         else
         {
-            river = context.Rivers?.At(worldCoordinate.X, worldCoordinate.Z) ?? default;
-            (VectorXZ terrainDistortion, float heightDistortion, _) = this.CreateDistortionEffectsForColumn(
-                worldCoordinate, blockColumnInChunkCoordinate, context.UpheavalMapCorners, context.OceanMapCorners, river);
-
-            TerrainSamplerNormalizedSimplexFractalNoise.ColumnNoise columnNoise = this.CreateColumnNoise(
-                blockColumnInChunkCoordinate, context.TerrainOctaves, worldCoordinate, terrainDistortion, river);
-
-            height = CalculateColumnHeight(
-                blockColumnInChunkCoordinate, context, this.Landforms, columnNoise, heightDistortion, this.MapSizeY, river);
-            height = this.Rivers?.Shore(river, worldCoordinate.X, worldCoordinate.Z, height) ?? height;
+            height = this.VanillaHeight(worldCoordinate, blockColumnInChunkCoordinate, context, out river);
         }
 
         float rainfall = CalculateRainfallFromClimate(
@@ -417,9 +418,28 @@ public class TerrainSamplerGenTerra : ModStdWorldGen
             maps.OceanMap(regionCoordinate, this.RegionSize),
             maps.LandformMap(regionCoordinate, this.RegionSize),
             this.GetOrCreateClimateDerivedMap(this.forestMapByRegion, regionCoordinate, unforcedClimate, maps.ForestGen, TerraGenConfig.forestMapScale,
-                map => this.Alpine?.Forest(map, regionCoordinate.X, regionCoordinate.Z)),
+                map => this.Modules.Paint(RegionMapKind.Forest, map, regionCoordinate.X, regionCoordinate.Z)),
             this.GetOrCreateClimateDerivedMap(this.shrubMapByRegion, regionCoordinate, unforcedClimate, maps.ShrubGen, TerraGenConfig.shrubMapScale,
-                map => this.Alpine?.Shrubs(map, regionCoordinate.X, regionCoordinate.Z)));
+                map => this.Modules.Paint(RegionMapKind.Shrubs, map, regionCoordinate.X, regionCoordinate.Z)));
+    }
+
+    /// <summary>One of a region's maps, for a module.</summary>
+    internal IntDataMap2D MapOfRegion(RegionMapKind kind, RegionMapCoordinate region)
+    {
+        GenMapsSubstitutions.SamplerGenMaps maps = this.Maps;
+        if (maps?.IsReady != true)
+            throw new InvalidOperationException("The world's maps are not there yet: they are once every world generator has started.");
+
+        return kind switch
+        {
+            RegionMapKind.Climate => maps.ClimateMap(region, this.RegionSize),
+            RegionMapKind.Upheaval => maps.UpheavalMap(region, this.RegionSize),
+            RegionMapKind.Ocean => maps.OceanMap(region, this.RegionSize),
+            RegionMapKind.Landform => maps.LandformMap(region, this.RegionSize),
+            RegionMapKind.Forest => this.MapsOfRegion(region, maps).Forest,
+            RegionMapKind.Shrubs => this.MapsOfRegion(region, maps).Shrub,
+            _ => maps.Rocks?.ProvinceMap(region.X, region.Z) ?? throw new InvalidOperationException("This world has no rock strata the sampler knows: " + maps.NoRocksReason),
+        };
     }
 
     private IntDataMap2D GetOrCreateClimateDerivedMap(

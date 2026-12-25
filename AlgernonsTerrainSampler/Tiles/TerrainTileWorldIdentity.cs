@@ -19,7 +19,6 @@ internal static class TerrainTileWorldIdentity
     public static string For(ICoreServerAPI api, TerrainSamplerMod mod, int cacheRevision, System.Func<int, int, TerrainColumnSample> sample)
     {
         string samplerVersion = api.ModLoader.GetMod("algernonsterrainsampler")?.Info?.Version ?? "unknown";
-        string watershedsVersion = mod.WatershedsLoaded ? api.ModLoader.GetMod("watersheds")?.Info?.Version ?? "unknown" : "";
         byte[] landforms = Asset(api, "worldgen/landforms.json");
         byte[] rockStrata = Asset(api, "worldgen/rockstrata.json");
         byte[] provinces = Asset(api, "worldgen/geologicprovinces.json");
@@ -58,16 +57,8 @@ internal static class TerrainTileWorldIdentity
             writer.Write(provinces);
             writer.Write(defaultRock);
             writer.Write(generators);
-            writer.Write(mod.GenTerra?.Rivers?.Fingerprint ?? "");
-            writer.Write(mod.GenTerra?.Alpine?.Fingerprint ?? "");
-            if (mod.GenTerra?.Earth is { } earth)
-                writer.Write(earth.Fingerprint);
-            if (mod.GenTerra?.Maps?.Realistic is { } realistic)
-                writer.Write(realistic.Fingerprint);
+            writer.Write(mod.GenTerra?.Modules.Fingerprint ?? "");
             WriteTerraGenConfig(writer);
-            writer.Write(mod.WatershedsLoaded);
-            writer.Write(mod.WatershedsDetailedSampling);
-            writer.Write(watershedsVersion);
             writer.Write(cacheRevision);
 
             // The canary: whatever else changed what the sampler answers, these change with it.

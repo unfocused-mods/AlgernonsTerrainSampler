@@ -8,24 +8,25 @@ using Vintagestory.API.Common;
 using Vintagestory.API.Server;
 using Vintagestory.ServerMods;
 
-namespace AlgernonsTerrainSampler;
+namespace AlgernonsTerrainSampler.Modules;
 
 /// <summary>
 /// Which mod builds this world's land. A mod that builds it in place of vanilla's <c>GenTerra</c>, or over it, and that
 /// the sampler does not know, would have every sample wrong; it is better to say so than to draw a world that is not there.
 /// </summary>
-internal static class TerrainMakers
+internal static class LandMakers
 {
     // Mods that ask the sampler for its heights and put their own in their place, by the patches they make to it.
     private static readonly string[] answerForTheSampler = ["terraloom.algernonsterrainsampler-integration", "vsterraindiffusion.terrainsampler"];
 
-    // Mods that build the land over vanilla's, which nothing in the handlers gives away.
-    private static readonly string[] buildOverVanillas = ["IWantRealisticWorlds.Core.ColumnBuilder"];
-
     /// <summary>The name of a mod whose land the sampler cannot sample, or null when it knows whose land it is.</summary>
-    public static string? Unknown(ICoreServerAPI api, TerrainSamplerMod mod)
+    public static string? Unknown(ICoreServerAPI api, RunningModules modules)
     {
-        if (mod.WatershedsLoaded || mod.GenTerra?.Rivers != null || mod.GenTerra?.Alpine != null || mod.GenTerra?.Earth != null || mod.GenTerra?.Maps?.Realistic != null || AnsweredByAnother())
+        // A mod the sampler has a module for, and that the module could not make sense of.
+        if (modules.Unknown.Count > 0)
+            return modules.Unknown[0];
+
+        if (modules.KnowTheLand || AnsweredByAnother())
             return null;
 
         List<ChunkColumnGenerationDelegate>? handlers = api.Event.GetRegisteredWorldGenHandlers("standard")?.OnChunkColumnGen[(int)EnumWorldGenPass.Terrain];
@@ -33,10 +34,7 @@ internal static class TerrainMakers
             return null;
 
         Type[] makers = [.. handlers.Select(handler => handler.Target?.GetType() ?? handler.Method.DeclaringType).OfType<Type>()];
-        Type? over = makers.FirstOrDefault(maker => buildOverVanillas.Contains(maker.FullName));
-        if (over != null)
-            return NameOf(over);
-        if (makers.Contains(typeof(GenTerra)) || EarthTerrain.IsIdle(api))
+        if (makers.Contains(typeof(GenTerra)))
             return null;
 
         // Whoever comes first builds the land; the rest dress it.

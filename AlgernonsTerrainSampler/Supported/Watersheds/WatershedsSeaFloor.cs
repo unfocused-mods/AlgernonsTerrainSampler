@@ -3,7 +3,7 @@ using System;
 using System.Linq;
 using System.Reflection;
 
-namespace AlgernonsTerrainSampler;
+namespace AlgernonsTerrainSampler.Supported.Watersheds;
 
 /// <summary>
 /// Watersheds' own column sampler raises a dry sea floor by the rainfall at the sea floor. The game, and Watersheds'

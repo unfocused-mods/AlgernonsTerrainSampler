@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <TargetFramework>net10.0-windows</TargetFramework>
@@ -33,7 +33,7 @@
   <PropertyGroup>
     <ModName>Algernons Terrain Sampler</ModName>
     <GameVersion>1.22.0</GameVersion>
-    <ModVersion>2.0.0-dev.6</ModVersion>
+    <ModVersion>2.0.0-dev.7</ModVersion>
     <ModId>algernonsterrainsampler</ModId>
     <Description>Provides terrain height, worldgen map-data and top rock sampling at any world coordinate without full chunk generation, and serves it to clients as cached tiles.</Description>
     <Side>Universal</Side>

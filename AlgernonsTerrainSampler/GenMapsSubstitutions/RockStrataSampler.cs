@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.Threading;
+using AlgernonsTerrainSampler.Modules;
 using AlgernonsTerrainSampler.Terrain;
 using Microsoft.Extensions.Caching.Memory;
 using Vintagestory.API.Common;
@@ -56,11 +57,11 @@ public sealed class RockStrataSampler
     [ThreadStatic]
     private static float[]? weightScratch;
 
-    private readonly RealisticWorldsTerrain? realistic;
+    private readonly RunningModules modules;
 
-    private RockStrataSampler(ICoreServerAPI api, RealisticWorldsTerrain? realistic, RockStrataConfig strata, int defaultRockId)
+    private RockStrataSampler(ICoreServerAPI api, RunningModules modules, RockStrataConfig strata, int defaultRockId)
     {
-        this.realistic = realistic;
+        this.modules = modules;
         this.api = api;
         this.strata = strata;
         this.patched = PatchedRock.TryCreate(api);
@@ -107,7 +108,7 @@ public sealed class RockStrataSampler
     }
 
     /// <summary>The rock strata of a world vanilla's <c>GenRockStrataNew</c> generates, or null and why not.</summary>
-    internal static RockStrataSampler? TryCreate(ICoreServerAPI api, RealisticWorldsTerrain? realistic, out string reason)
+    internal static RockStrataSampler? TryCreate(ICoreServerAPI api, RunningModules modules, out string reason)
     {
         GenRockStrataNew? generator = api.ModLoader.GetModSystem<GenRockStrataNew>();
         if (generator == null)
@@ -145,7 +146,7 @@ public sealed class RockStrataSampler
         }
 
         reason = "";
-        return new RockStrataSampler(api, realistic, strata, defaultRockId);
+        return new RockStrataSampler(api, modules, strata, defaultRockId);
     }
 
     /// <summary>
@@ -162,6 +163,9 @@ public sealed class RockStrataSampler
         int chunkZ = worldZ / Mapping.CHUNK_SIZE;
         return this.TopRockIn(this.Region(chunkX / this.regionChunkSize, chunkZ / this.regionChunkSize), worldX, worldZ, height);
     }
+
+    /// <summary>The geologic provinces of a map region.</summary>
+    internal IntDataMap2D ProvinceMap(int regionX, int regionZ) => this.Region(regionX, regionZ).ProvinceMap;
 
     /// <summary>A map region's own saved strata and provinces, made ready once for <see cref="TopRockFromSaved"/>.</summary>
     public sealed class SavedRegion
@@ -184,7 +188,7 @@ public sealed class RockStrataSampler
         return new SavedRegion(new RegionRock(
             new LerpedWeightedIndex2DMap(geo.Data, geo.Size, TerraGenConfig.geoProvSmoothingRadius, geo.TopLeftPadding, geo.BottomRightPadding),
             mapRegion.RockStrata,
-            geo.Data));
+            geo));
     }
 
     /// <summary>
@@ -211,7 +215,7 @@ public sealed class RockStrataSampler
         }
 
         int[]? savedProvinces = mapRegion?.GeologicProvinceMap?.Data;
-        bool provincesDiffer = savedProvinces == null || !savedProvinces.AsSpan().SequenceEqual(ours.ProvinceData);
+        bool provincesDiffer = savedProvinces == null || !savedProvinces.AsSpan().SequenceEqual(ours.ProvinceMap.Data);
         return (differ + Math.Max(0, ours.Strata.Length - count), ours.Strata.Length, provincesDiffer);
     }
 
@@ -313,7 +317,8 @@ public sealed class RockStrataSampler
                 provinceSize + (2 * provincePadding));
         }
 
-        this.realistic?.Provinces(provinceData, provinceSize + (2 * provincePadding), provincePadding, regionX, regionZ);
+        IntDataMap2D provinceMap = new() { Data = provinceData, Size = provinceSize + (2 * provincePadding), TopLeftPadding = provincePadding, BottomRightPadding = provincePadding };
+        this.modules.Paint(RegionMapKind.Provinces, provinceMap, regionX, regionZ);
         LerpedWeightedIndex2DMap provinces = new(
             provinceData, provinceSize + (2 * provincePadding), TerraGenConfig.geoProvSmoothingRadius, provincePadding, provincePadding);
 
@@ -336,11 +341,11 @@ public sealed class RockStrataSampler
             strataMaps[i] = map;
         }
 
-        return new RegionRock(provinces, strataMaps, provinceData);
+        return new RegionRock(provinces, strataMaps, provinceMap);
     }
 
     private static string CodeOf(ICoreServerAPI api, int blockId)
         => blockId > 0 && blockId < api.World.Blocks.Count ? api.World.Blocks[blockId]?.Code?.ToString() ?? "" : "";
 
-    internal sealed record RegionRock(LerpedWeightedIndex2DMap Provinces, IntDataMap2D[] Strata, int[] ProvinceData);
+    internal sealed record RegionRock(LerpedWeightedIndex2DMap Provinces, IntDataMap2D[] Strata, IntDataMap2D ProvinceMap);
 }

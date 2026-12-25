@@ -6,7 +6,7 @@ using HarmonyLib;
 using Vintagestory.API.Common;
 using Vintagestory.ServerMods;
 
-namespace AlgernonsTerrainSampler;
+namespace AlgernonsTerrainSampler.Supported.Watersheds;
 
 /// <summary>
 /// Whether Watersheds may be sampled from the tile workers.

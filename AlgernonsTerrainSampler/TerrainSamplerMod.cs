@@ -1,8 +1,7 @@
 using System;
-using System.Linq;
-using System.Reflection;
 using System.Threading;
 using AlgernonsTerrainSampler.GenMapsSubstitutions;
+using AlgernonsTerrainSampler.Modules;
 using Vintagestory.API.Common;
 using Vintagestory.API.Server;
 using Vintagestory.ServerMods;
@@ -18,35 +17,24 @@ public class TerrainSamplerMod : ModSystem
     /// <summary>Vanilla's rock strata for any column, or null when there are none for this world (the server log says why).</summary>
     public RockStrataSampler Rocks => this.genMaps?.Rocks;
 
-    public bool WatershedsLoaded { get; private set; }
-
     /// <summary>
-    /// Whether this version of Watersheds may be sampled from several threads at once: whether it has what its own worker
-    /// threads rely on for the same samples (<see cref="WatershedsThreads"/>). Known when the game runs.
+    /// Whether Watersheds is there and answers for the land. For mods made for earlier versions, which read it; the sampler
+    /// itself goes by the parts a mod's module has (<see cref="Modules.RunningModules"/>).
     /// </summary>
-    public bool WatershedsOnAnyThread { get; private set; }
+    public bool WatershedsLoaded => !this.columnsFailed && this.modules?.Running.Columns is Supported.Watersheds.WatershedsTerrain;
 
-    /// <summary>Whether Watersheds' detailed column sampler was found and is still in use.</summary>
-    public bool WatershedsDetailedSampling => this.WatershedsLoaded && this.watershedsColumn != null;
+    // The module that answers for whole columns, unless it has thrown in an ordinary call: then it is not asked again, and the
+    // strict path refuses to answer, so that a tile cache never mixes its heights with the sampler's own.
+    private ISamplesColumns Columns => this.columnsFailed ? null : this.modules?.Running.Columns;
 
-    // What the sampler delegated to when the world started. The strict path refuses to answer once either has turned
-    // itself off after an error, so a tile cache never mixes Watersheds' heights with the sampler's own.
-    private bool watershedsAtStart;
-    private bool watershedsDetailedAtStart;
-
+    private volatile bool columnsFailed;
+    private TerrainModules modules;
     private ICoreServerAPI serverAPI;
     private SamplerGenMaps genMaps;
     private bool disposed;
 
     // Top rock failures logged so far: the first with its stack trace, then a count now and then, never one per sample.
     private int rockFailures;
-
-    // Watersheds' own answers for a column: its height without its streams, with the erosion where this version has it, and
-    // everything else a sample holds.
-    private System.Func<int, int, int> watershedsHeight;
-    private System.Func<int, int, int> watershedsErodedHeight;
-    private System.Func<int, int, TerrainColumnSample> watershedsColumn;
-    private WatershedsRivers watershedsRivers;
 
     public override bool ShouldLoad(EnumAppSide side) => side == EnumAppSide.Server;
 
@@ -75,11 +63,8 @@ public class TerrainSamplerMod : ModSystem
         if (this.GenTerra != null && basegameGenMaps != null)
             this.GenTerra.BasegameGenMaps = basegameGenMaps;
 
-        if (this.serverAPI.ModLoader.Mods.Any(m => m.Info?.ModID == "watersheds"))
-            this.TryReflectWatersheds();
-
-        this.watershedsAtStart = this.WatershedsLoaded;
-        this.watershedsDetailedAtStart = this.WatershedsDetailedSampling;
+        this.modules = this.serverAPI.ModLoader.GetModSystem<TerrainModules>();
+        this.modules.BeforeGenerators();
 
         TerrainSamplerCommand command = new(this);
         _ = this.serverAPI.ChatCommands
@@ -107,6 +92,22 @@ public class TerrainSamplerMod : ModSystem
                 .RequiresPrivilege(Privilege.controlserver)
                 .WithArgs(this.serverAPI.ChatCommands.Parsers.OptionalInt("radius", 1))
                 .HandleWith(command.CmdMapCheck)
+            .EndSubCommand()
+            .BeginSubCommand("modules")
+                .WithDescription("List the terrain mods the sampler follows in this world, and what each does to the land")
+                .RequiresPrivilege(Privilege.controlserver)
+                .HandleWith(command.CmdModules)
+            .EndSubCommand()
+            .BeginSubCommand("heightcheck")
+                .WithDescription("Compare the sampled heights with the generated chunks round you (radius in chunks, default 4, at most 8)")
+                .RequiresPrivilege(Privilege.controlserver)
+                .WithArgs(this.serverAPI.ChatCommands.Parsers.OptionalInt("radius", 4))
+                .HandleWith(command.CmdHeightCheck)
+            .EndSubCommand()
+            .BeginSubCommand("modulecheck")
+                .WithDescription("Check that every followed terrain mod's module keeps the rules: the same answers in any order and on any thread, and what they cost. Takes some seconds")
+                .RequiresPrivilege(Privilege.controlserver)
+                .HandleWith(command.CmdModuleCheck)
             .EndSubCommand()
             .BeginSubCommand("tiles")
                 .WithDescription("Show the terrain tile service's state: its cache, its queue and its clients")
@@ -136,13 +137,10 @@ public class TerrainSamplerMod : ModSystem
         if (this.genMaps == null)
             return;
 
-        if (this.WatershedsOnAnyThread && !WatershedsThreads.SeparateClimateNoise(this.genMaps.WatershedsGenMaps))
-        {
-            this.WatershedsOnAnyThread = false;
-            this.serverAPI.Logger.Warning("AlgernonsTerrainSampler: this version of Watersheds has map generators the sampler does not know, so it is sampled on the main thread, slowly.");
-        }
+        this.modules.Settled();
 
-        if (Terrain.LandformWeights.Settle() && this.WatershedsLoaded)
+        // A mod with a sampler of its own weighs the landforms of every column with the game's code.
+        if (Terrain.LandformWeights.Settle() && this.modules.Running.Columns != null)
             Terrain.LandformWeights.AnswerForTheGame();
         this.genMaps.Settle();
         if (this.genMaps.IsReady)
@@ -151,8 +149,7 @@ public class TerrainSamplerMod : ModSystem
 
     /// <summary>
     /// Gets the terrain height at the specified world coordinate.
-    /// If Watersheds is loaded, delegates to it's sampling (which includes coastal effects etc)
-    /// Otherwise uses our own terrain sampler.
+    /// Where a mod has a sampler of its own (Watersheds does, with coastal effects etc) that is asked; otherwise our own.
     /// </summary>
     public int GetBlockColumnHeight(int worldX, int worldZ)
         => this.GetBlockColumnHeight(new WorldMapCoordinate(worldX, worldZ));
@@ -163,23 +160,8 @@ public class TerrainSamplerMod : ModSystem
         if (this.GenTerra == null)
             return TerraGenConfig.seaLevel;
 
-        if (this.WatershedsLoaded && (this.watershedsErodedHeight ?? this.watershedsHeight) is { } sampleHeight)
-        {
-            try
-            {
-                return this.FinishWatersheds(worldCoordinate, WatershedsSeaFloor.Without(sampleHeight, worldCoordinate.X, worldCoordinate.Z));
-            }
-            catch (Exception ex)
-            {
-                // Disable to avoid log spam
-                this.WatershedsLoaded = false;
-
-                this.serverAPI.Logger.Warning(
-                    "AlgernonsTerrainSampler: Watersheds height sample failed. Falling back to use the normal sampler. " +
-                    "Your terrain samples may be inconsistent with the actual terrain. {0}",
-                    ex);
-            }
-        }
+        if (this.ColumnHeight(worldCoordinate, rethrow: false) is { } height)
+            return height;
 
         try
         {
@@ -193,7 +175,7 @@ public class TerrainSamplerMod : ModSystem
 
     /// <summary>
     /// Samples terrain height and worldgen map data at the specified world coordinate.
-    /// If Watersheds is loaded, we delegate to watersheds' sampler.
+    /// Where a mod has a sampler of its own, as Watersheds does, that is asked.
     /// <see cref="TerrainColumnSample.TopRock"/> is left empty, as it was before 2.0.0; <see cref="SampleColumnWithTopRock(int, int)"/>
     /// adds it, at the cost of the rock strata.
     /// </summary>
@@ -206,10 +188,10 @@ public class TerrainSamplerMod : ModSystem
         if (this.GenTerra == null)
             return new TerrainColumnSample { Height = TerraGenConfig.seaLevel };
 
-        if (this.TrySampleWatershedsColumn(worldCoordinate, rethrow: false, out TerrainColumnSample watershedsSample))
-            return watershedsSample;
+        if (this.WholeColumn(worldCoordinate, rethrow: false) is { } whole)
+            return whole;
 
-        int? heightOverride = this.SampleWatershedsHeight(worldCoordinate, rethrow: false);
+        int? heightOverride = this.ColumnHeight(worldCoordinate, rethrow: false);
 
         try
         {
@@ -242,15 +224,18 @@ public class TerrainSamplerMod : ModSystem
 
     private TerrainColumnSample WithRock(TerrainColumnSample sample, WorldMapCoordinate worldCoordinate, bool rethrow)
     {
-        if (this.GenTerra?.Alpine != null)
-            return sample with { TopRock = AlpineTerrain.Rock };
-
-        RockStrataSampler rocks = this.Rocks;
-        if (rocks == null)
-            return sample;
-
         try
         {
+            foreach (INamesRock module in this.modules?.Running.Rocks ?? [])
+            {
+                if (module.TopRock(worldCoordinate.X, worldCoordinate.Z, sample.Height) is { } named)
+                    return sample with { TopRock = named };
+            }
+
+            RockStrataSampler rocks = this.Rocks;
+            if (rocks == null)
+                return sample;
+
             return sample with { TopRock = rocks.TopRock(worldCoordinate.X, worldCoordinate.Z, sample.Height) };
         }
         catch (Exception ex) when (!rethrow)
@@ -267,170 +252,68 @@ public class TerrainSamplerMod : ModSystem
 
     /// <summary>
     /// <see cref="SampleColumnWithTopRock(WorldMapCoordinate)"/> without its fallbacks: a failure throws rather than
-    /// answering sea level or no rock, and so does a Watersheds delegation that has turned itself off since the world
-    /// started. Anything that keeps samples, such as the tile cache, must use this, or one bad moment becomes flat ground
-    /// for good.
+    /// answering sea level or no rock, and so does a mod's own sampler that has failed since the world started. Anything that
+    /// keeps samples, such as the tile cache, must use this, or one bad moment becomes flat ground for good.
     /// </summary>
-    internal TerrainColumnSample SampleColumnOrThrow(WorldMapCoordinate worldCoordinate)
+    public TerrainColumnSample SampleColumnOrThrow(WorldMapCoordinate worldCoordinate)
     {
         TerrainSamplerGenTerra genTerra = this.GenTerra ?? throw new InvalidOperationException("The terrain sampler has not started.");
-        if (this.WatershedsLoaded != this.watershedsAtStart || this.WatershedsDetailedSampling != this.watershedsDetailedAtStart)
-            throw new InvalidOperationException("Watersheds delegation changed after an error; restart the server to sample again.");
+        if (this.columnsFailed)
+            throw new InvalidOperationException($"{this.ColumnsName} failed earlier and is no longer asked; restart the server to sample again.");
 
-        if (this.TrySampleWatershedsColumn(worldCoordinate, rethrow: true, out TerrainColumnSample watershedsSample))
-            return this.WithRock(watershedsSample, worldCoordinate, rethrow: true);
+        if (this.WholeColumn(worldCoordinate, rethrow: true) is { } whole)
+            return this.WithRock(whole, worldCoordinate, rethrow: true);
 
-        return this.WithRock(this.SampleWatershedsHeight(worldCoordinate, rethrow: true) is { } height
+        return this.WithRock(this.ColumnHeight(worldCoordinate, rethrow: true) is { } height
             ? genTerra.SampleColumn(worldCoordinate, height)
             : genTerra.SampleColumn(worldCoordinate), worldCoordinate, rethrow: true);
     }
 
-    // Terra Prety takes the step out of the game, and Watersheds leaves it out with it.
-    private int RaiseSeaFloor(WorldMapCoordinate worldCoordinate, int height)
-        => WatershedsSeaFloor.Active && this.GenTerra is { Maps.IsReady: true, TerraPrety: null } genTerra
-            ? genTerra.RaiseSeaFloor(worldCoordinate, height)
-            : height;
-
-    // What the world generator still does to a height Watersheds has just answered: a river's bed is cut, or a dry sea floor raised.
-    private int FinishWatersheds(WorldMapCoordinate worldCoordinate, int height)
-        => this.watershedsRivers?.HeightInChannel(worldCoordinate.X, worldCoordinate.Z) ?? this.RaiseSeaFloor(worldCoordinate, height);
-
-    private bool TrySampleWatershedsColumn(WorldMapCoordinate worldCoordinate, bool rethrow, out TerrainColumnSample sample)
+    // Everything of a column from the module that answers for whole ones; null without one, or when it has only heights.
+    private TerrainColumnSample? WholeColumn(WorldMapCoordinate at, bool rethrow)
     {
-        sample = default;
-
-        // Each read once: another thread's failure may take them away meanwhile.
-        System.Func<int, int, TerrainColumnSample> column = this.watershedsColumn;
-        System.Func<int, int, int> erodedHeight = this.watershedsErodedHeight;
-        if (!this.WatershedsLoaded || column == null)
-            return false;
-
+        // Read once: another thread's failure may take it away meanwhile.
+        ISamplesColumns columns = this.Columns;
         try
         {
-            sample = WatershedsSeaFloor.Without(column, worldCoordinate.X, worldCoordinate.Z);
-            int height = erodedHeight == null ? sample.Height : WatershedsSeaFloor.Without(erodedHeight, worldCoordinate.X, worldCoordinate.Z);
-            sample = sample with { Height = this.FinishWatersheds(worldCoordinate, height) };
-            return true;
+            return columns?.Sample(at.X, at.Z);
         }
         catch (Exception ex) when (!rethrow)
         {
-            this.watershedsColumn = null;
-
-            this.serverAPI.Logger.Warning(
-                "AlgernonsTerrainSampler: Watersheds' detailed sampler threw an exception. Falling back to just the height sampler. " +
-                "You wont get climate, rainfall, forest opacity etc. {0}",
-                ex);
-            return false;
-        }
-    }
-
-    private int? SampleWatershedsHeight(WorldMapCoordinate worldCoordinate, bool rethrow)
-    {
-        System.Func<int, int, int> height = this.watershedsErodedHeight ?? this.watershedsHeight;
-        if (!this.WatershedsLoaded || height == null)
-            return null;
-
-        try
-        {
-            return this.FinishWatersheds(worldCoordinate, WatershedsSeaFloor.Without(height, worldCoordinate.X, worldCoordinate.Z));
-        }
-        catch (Exception ex) when (!rethrow)
-        {
-            // Disable to avoid log spam
-            this.WatershedsLoaded = false;
-
-            this.serverAPI.Logger.Warning(
-                "AlgernonsTerrainSampler: Watershed's height sampler threw an exception. Falling back to use the normal sampler. " +
-                "Your terrain samples may be inconsistent with the actual terrain. {0}",
-                ex);
+            this.GiveUpColumns(ex);
             return null;
         }
     }
 
-    private void TryReflectWatersheds()
+    // The height alone from that module; null without one.
+    private int? ColumnHeight(WorldMapCoordinate at, bool rethrow)
     {
-        const string typeName = "Watersheds.WorldGen.Terrain.WatershedsGenTerra";
-        const string heightMethodName = "GetPreWatershedsBlockColumnHeight";
-        const string sampleMethodName = "SamplePreWatershedsColumn";
-        string failure;
-
+        ISamplesColumns columns = this.Columns;
         try
         {
-            Type type = AppDomain.CurrentDomain.GetAssemblies().Select(a => a.GetType(typeName)).FirstOrDefault(t => t != null);
-            MethodInfo heightMethod = type?.GetMethod(heightMethodName, BindingFlags.Public | BindingFlags.Instance);
-            MethodInfo columnMethod = type?.GetMethod(sampleMethodName, BindingFlags.Public | BindingFlags.Instance);
-            object genTerra = type == null ? null : this.serverAPI.ModLoader.Systems.FirstOrDefault(s => s.GetType() == type);
-
-            if (type == null)
-            {
-                failure = $"type '{typeName}' not found";
-            }
-            else if (heightMethod == null)
-            {
-                failure = $"method '{heightMethodName}' missing";
-            }
-            else if (genTerra == null)
-            {
-                failure = "no watershedsGenTerraInstance";
-            }
-            else
-            {
-                this.watershedsHeight = WatershedsCalls.Height(genTerra, heightMethod);
-                this.watershedsColumn = columnMethod == null ? null : WatershedsCalls.Column(genTerra, columnMethod);
-                this.WatershedsLoaded = true;
-                this.WatershedsOnAnyThread = WatershedsThreads.Safe(type.Assembly);
-                this.watershedsErodedHeight = WatershedsSeaFloor.ErodedHeight(genTerra);
-                try
-                {
-                    this.WatershedsOnAnyThread &= WatershedsThreads.GuardForests(type.Assembly);
-                }
-                catch (Exception ex)
-                {
-                    this.WatershedsOnAnyThread = false;
-                    this.serverAPI.Logger.Warning(
-                        "AlgernonsTerrainSampler: Watersheds' forest maps could not be kept apart from the samples, so it is sampled on the main thread, slowly. {0}", ex);
-                }
-
-                try
-                {
-                    if (!WatershedsSlopeSeed.Install(type.Assembly))
-                        this.serverAPI.Logger.Warning("AlgernonsTerrainSampler: this version of Watersheds seeds its erosion in a way the sampler does not know, so far terrain may have to be made again each time the world is opened.");
-                }
-                catch (Exception ex)
-                {
-                    this.serverAPI.Logger.Warning(
-                        "AlgernonsTerrainSampler: Watersheds' erosion could not be made the same each time the world is opened, so far terrain may have to be made again. {0}", ex);
-                }
-
-                try
-                {
-                    WatershedsSeaFloor.Install(type.Assembly);
-                }
-                catch (Exception ex)
-                {
-                    this.serverAPI.Logger.Warning(
-                        "AlgernonsTerrainSampler: Watersheds' sea floor could not be corrected, so in dry seas it is sampled too high. {0}", ex);
-                }
-
-                try
-                {
-                    this.watershedsRivers = WatershedsRivers.TryCreate(this.serverAPI, type.Assembly);
-                }
-                catch (Exception ex)
-                {
-                    this.serverAPI.Logger.Warning(
-                        "AlgernonsTerrainSampler: the rivers in Watersheds' land could not be corrected, so their beds are sampled some blocks too low. {0}", ex);
-                }
-
-                return;
-            }
+            return columns?.Height(at.X, at.Z);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!rethrow)
         {
-            failure = ex.ToString();
+            this.GiveUpColumns(ex);
+            return null;
         }
+    }
 
-        this.serverAPI.Logger.Warning("AlgernonsTerrainSampler: Watersheds delegation disabled: {0}", failure);
+    private string ColumnsName => this.modules?.Running is { Columns: { } columns } running ? running.NameOf(columns) : "A mod's own sampler";
+
+    // Once, to keep the log readable.
+    private void GiveUpColumns(Exception ex)
+    {
+        if (this.columnsFailed)
+            return;
+
+        this.columnsFailed = true;
+        this.serverAPI?.Logger.Warning(
+            "AlgernonsTerrainSampler: {0} threw an exception when it was asked for a column. The sampler answers by itself from now on, " +
+            "and its answers may not be the world's terrain. {1}",
+            this.ColumnsName,
+            ex);
     }
 
     public override void Dispose()
@@ -443,16 +326,7 @@ public class TerrainSamplerMod : ModSystem
         this.serverAPI = null;
         this.GenTerra = null;
         this.genMaps = null;
-        this.watershedsHeight = null;
-        this.watershedsErodedHeight = null;
-        this.watershedsColumn = null;
-        this.WatershedsLoaded = false;
-        this.WatershedsOnAnyThread = false;
-        this.watershedsRivers?.Dispose();
-        this.watershedsRivers = null;
-        WatershedsSeaFloor.Remove();
-        WatershedsSlopeSeed.Remove();
-        WatershedsThreads.Remove();
+        this.modules = null;
         Terrain.LandformWeights.Remove();
         Mapping.ThreadSafeRegionCache.Dispose();
         Terrain.TerrainGenerationLib.Outdate();

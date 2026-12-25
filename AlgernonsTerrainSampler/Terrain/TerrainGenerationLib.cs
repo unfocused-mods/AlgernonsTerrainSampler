@@ -223,7 +223,7 @@ public static class TerrainGenerationLib
         TerrainSamplerNormalizedSimplexFractalNoise.ColumnNoise columnNoise,
         float heightDistortion,
         int mapSizeY,
-        RiverColumn river = default)
+        Modules.RiverColumn river = default)
     {
         int columnHeight = 0;
         int taperThreshold = (int)(mapSizeY * 0.9f);
@@ -340,7 +340,7 @@ public static class TerrainGenerationLib
         internal RegionAtHand Region;
 
         /// <summary>The rivers near the chunk, or null in a world without a river mod.</summary>
-        public RiverTerrain.Chunk Rivers;
+        public Modules.IRiversOfChunk Rivers;
     }
 
     // Padding numbers are hardcoded in, so they can get mismatched from basegame
@@ -415,7 +415,7 @@ public static class TerrainGenerationLib
             LandLerpMap = landLerpMap,
             TerrainOctaves = terrainOctaves,
             Region = region,
-            Rivers = genTerra.Rivers?.ForChunk(currentChunkCoordinate.X, currentChunkCoordinate.Z)
+            Rivers = genTerra.Modules.Rivers?.ForChunk(currentChunkCoordinate.X, currentChunkCoordinate.Z)
         };
 
         if (cache.Count >= MaxContextCacheSize)
